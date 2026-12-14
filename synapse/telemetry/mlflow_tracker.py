@@ -176,10 +176,42 @@ class MLflowTracker:
         graph_triples: int = 0,
         tools_executed: list[dict[str, Any]] | None = None,
         session_id: str | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        total_tokens: int | None = None,
+        estimated_cost_usd: float | None = None,
     ) -> None:
-        """Records a complete conversation turn with RAG retrieval metrics into MLflow."""
+        """Records a complete conversation turn with RAG retrieval and token metrics into MLflow."""
         if not self.enabled or mlflow is None:
             return
+
+        metrics: dict[str, float] = {
+            "latency_ms": float(latency_ms),
+            "chunks_retrieved": float(chunks_retrieved),
+            "graph_triples_retrieved": float(graph_triples),
+            "tools_executed_count": float(len(tools_executed or [])),
+        }
+        optional_metrics: dict[str, int | float | None] = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "estimated_cost_usd": estimated_cost_usd,
+        }
+        for key, value in optional_metrics.items():
+            if value is not None:
+                metrics[key] = float(value)
+
+        trace_payload: dict[str, Any] = {
+            "user_message": message,
+            "assistant_response": response,
+            "chunks_retrieved_count": chunks_retrieved,
+            "graph_triples_count": graph_triples,
+            "tools_executed": tools_executed or [],
+            "latency_ms": latency_ms,
+        }
+        for key, value in optional_metrics.items():
+            if value is not None:
+                trace_payload[key] = value
 
         run_name = f"chat_{session_id or 'turn'}_{int(time.time())}"
         with self.start_run(run_name=run_name, tags={"session_id": session_id or "default"}):
@@ -188,22 +220,91 @@ class MLflowTracker:
                 "user_message_length": len(message),
                 "response_length": len(response),
             })
-            self.log_metrics({
-                "latency_ms": latency_ms,
-                "chunks_retrieved": chunks_retrieved,
-                "graph_triples_retrieved": graph_triples,
-                "tools_executed_count": len(tools_executed or []),
-            })
+            self.log_metrics(metrics)
 
             # Save query trace JSON
-            self.log_dict({
-                "user_message": message,
-                "assistant_response": response,
-                "chunks_retrieved_count": chunks_retrieved,
-                "graph_triples_count": graph_triples,
-                "tools_executed": tools_executed or [],
+            self.log_dict(trace_payload, "chat_turn.json")
+
+    def evaluate_rag(
+        self,
+        dataset: list[dict[str, Any]],
+        rag_engine: Any,
+        k: int = 3,
+    ) -> dict[str, Any]:
+        """Evaluates RAG retrieval latency, keyword hit rate, and context volume across samples."""
+        latencies: list[float] = []
+        chunk_counts: list[int] = []
+        triple_counts: list[int] = []
+        total_hits = 0
+        total_expected = 0
+        sample_results: list[dict[str, Any]] = []
+
+        for item in dataset:
+            query = str(item.get("query", ""))
+            expected_keywords = [str(kw) for kw in (item.get("expected_keywords") or [])]
+
+            t0 = time.perf_counter()
+            ctx = rag_engine.retrieve_context(query, k=k)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+
+            ctx_dict = ctx if isinstance(ctx, dict) else {}
+            chunks = ctx_dict.get("chunks")
+            if chunks is None:
+                chunks = ctx_dict.get("vector_documents") or []
+            triples = ctx_dict.get("graph_triples")
+            if triples is None:
+                triples = ctx_dict.get("graph_facts") or []
+
+            context_text = _extract_context_text(ctx_dict)
+            matched_keywords = [kw for kw in expected_keywords if kw.lower() in context_text]
+            sample_hit_rate = (
+                len(matched_keywords) / len(expected_keywords) if expected_keywords else 0.0
+            )
+
+            latencies.append(latency_ms)
+            chunk_counts.append(len(chunks))
+            triple_counts.append(len(triples))
+            total_hits += len(matched_keywords)
+            total_expected += len(expected_keywords)
+
+            sample_results.append({
+                "query": query,
                 "latency_ms": latency_ms,
-            }, "chat_turn.json")
+                "chunks_count": len(chunks),
+                "triples_count": len(triples),
+                "expected_keywords": expected_keywords,
+                "matched_keywords": matched_keywords,
+                "keyword_hit_rate": sample_hit_rate,
+            })
+
+        count = len(dataset)
+        avg_latency_ms = (sum(latencies) / count) if count else 0.0
+        keyword_hit_rate = (total_hits / total_expected) if total_expected else 0.0
+        avg_chunks = (sum(chunk_counts) / count) if count else 0.0
+        avg_triples = (sum(triple_counts) / count) if count else 0.0
+
+        report: dict[str, Any] = {
+            "samples_evaluated": count,
+            "k": k,
+            "avg_latency_ms": avg_latency_ms,
+            "keyword_hit_rate": keyword_hit_rate,
+            "avg_chunks": avg_chunks,
+            "avg_triples": avg_triples,
+            "results": sample_results,
+        }
+
+        if self.enabled and mlflow is not None:
+            with self.start_run(run_name=f"rag_eval_{int(time.time())}", tags={"eval_type": "rag"}):
+                self.log_params({"eval_samples": count, "top_k": k})
+                self.log_metrics({
+                    "avg_latency_ms": avg_latency_ms,
+                    "keyword_hit_rate": keyword_hit_rate,
+                    "avg_chunks": avg_chunks,
+                    "avg_triples": avg_triples,
+                })
+                self.log_dict(report, "rag_evaluation_report.json")
+
+        return report
 
     def track(self, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator to measure and log function execution time and outcomes to MLflow."""
@@ -229,6 +330,35 @@ class MLflowTracker:
                             self.log_param("error", error_str)
             return wrapper
         return decorator
+
+
+def _extract_context_text(ctx: dict[str, Any]) -> str:
+    """Collects searchable text from a HybridRAGEngine.retrieve_context() payload."""
+    parts: list[str] = []
+    formatted = ctx.get("formatted_context")
+    if formatted:
+        parts.append(str(formatted))
+
+    chunks = ctx.get("chunks")
+    if chunks is None:
+        chunks = ctx.get("vector_documents") or []
+    for chunk in chunks:
+        if isinstance(chunk, dict):
+            content = chunk.get("page_content")
+            if content:
+                parts.append(str(content))
+        elif hasattr(chunk, "page_content"):
+            parts.append(str(chunk.page_content))
+        else:
+            parts.append(str(chunk))
+
+    triples = ctx.get("graph_triples")
+    if triples is None:
+        triples = ctx.get("graph_facts") or []
+    for triple in triples:
+        parts.append(str(triple))
+
+    return "\n".join(parts).lower()
 
 
 class _NoOpContextManager:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Any
@@ -134,7 +135,9 @@ class GmailConnector(BaseConnector):
         if tool_name == "search_emails":
             query = str(args.get("query", "label:INBOX"))
             max_results = int(args.get("max_results", 5))
-            return self.search_emails(query=query, max_results=max_results)
+            return await asyncio.to_thread(
+                self.search_emails, query=query, max_results=max_results
+            )
         raise ValueError(
             f"Unknown tool '{tool_name}' for connector '{self.name}'"
         )

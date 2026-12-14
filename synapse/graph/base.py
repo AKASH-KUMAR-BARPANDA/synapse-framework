@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
+from collections import deque
 from typing import Any
 
 
@@ -102,6 +104,69 @@ class BaseGraphStore(ABC):
     @abstractmethod
     def find_relation_for(self, entity: str) -> list[str]:
         """Finds all incoming and outgoing relational facts for a given entity."""
+
+    def find_neighborhood(
+        self,
+        entity: str,
+        max_hops: int = 2,
+        max_facts: int = 30,
+    ) -> list[str]:
+        """Performs BFS across relations up to `max_hops` hops from `entity`."""
+        clean_entity = (entity or "").strip()
+        if not clean_entity or max_hops < 1 or max_facts < 1:
+            return []
+
+        visited_entities: set[str] = {clean_entity.lower()}
+        queue: deque[tuple[str, int]] = deque([(clean_entity, 0)])
+        facts: list[str] = []
+        seen_facts: set[str] = set()
+
+        while queue:
+            current, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+
+            for fact in self.find_relation_for(current):
+                if fact not in seen_facts:
+                    seen_facts.add(fact)
+                    facts.append(fact)
+                    if len(facts) >= max_facts:
+                        return facts
+
+                parts = fact.split(" -> ")
+                if len(parts) == 3:
+                    for neighbor in (parts[0].strip(), parts[2].strip()):
+                        if neighbor and neighbor.lower() not in visited_entities:
+                            visited_entities.add(neighbor.lower())
+                            if depth + 1 < max_hops:
+                                queue.append((neighbor, depth + 1))
+
+        return facts
+
+    @staticmethod
+    def extract_query_terms(query: str) -> list[str]:
+        """Extracts candidate 1-to-3-gram and capitalized terms from a query string."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        terms: list[str] = []
+        seen: set[str] = set()
+        tokens = re.findall(r"\b[a-zA-Z0-9_.@-]+\b", q.lower())
+        for n_gram_size in range(1, 4):
+            for i in range(len(tokens) - n_gram_size + 1):
+                gram = " ".join(tokens[i : i + n_gram_size])
+                if gram not in seen:
+                    seen.add(gram)
+                    terms.append(gram)
+        for match in re.findall(r"\b[A-Z][a-zA-Z0-9_.@-]+\b", q):
+            if match not in seen:
+                seen.add(match)
+                terms.append(match)
+        return terms
+
+    def match_entities(self, query: str) -> list[str]:
+        """Returns entity names in this graph store relevant to `query`."""
+        return self.extract_query_terms(query)
 
     def get_relations(self, entity: str) -> list[dict[str, str]]:
         """Returns structured relation dictionaries matching entity."""

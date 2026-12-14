@@ -2,84 +2,140 @@
 
 from __future__ import annotations
 
-import sys
+import hashlib
+import math
+import os
+import re
 import tempfile
 from pathlib import Path
 
-# Add project root to sys.path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
+import pytest
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 
-# 1. Clean organized imports from synapse modules
 from synapse import BaseApp
 from synapse.database import chromadb, in_memory, qdrant
 from synapse.embeddings import minilm, resolve_embedding
+from synapse.embeddings.base import LazyFastEmbedEmbeddings
 from synapse.models import OllamaModel
 from synapse.resource import Resource
 from synapse.storage import vectorStorage
 
 
-def test_embedding_resolution():
-    print("[1] Testing embedding resolution and factories...")
-    # Default BGE FastEmbed
+class _DeterministicEmbeddings(Embeddings):
+    """Fast deterministic 384-dim token-hashed embeddings for offline/uncached ONNX tests."""
+
+    DIM = 384
+
+    def _embed(self, text: str) -> list[float]:
+        vec = [0.0] * self.DIM
+        tokens = re.findall(r"[a-z0-9]+", text.lower()) or [text.lower()]
+        for token in tokens:
+            digest = hashlib.sha256(token.encode("utf-8")).digest()
+            idx = int.from_bytes(digest[:4], "big") % self.DIM
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[idx] += sign
+        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+        return [v / norm for v in vec]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
+
+
+def _is_fastembed_model_cached(onnx_repo_suffix: str) -> bool:
+    """Returns True when a FastEmbed ONNX snapshot exists in local cache directories."""
+    cache_roots: list[Path] = []
+    env_cache = os.getenv("FASTEMBED_CACHE_PATH")
+    if env_cache:
+        cache_roots.append(Path(env_cache))
+    cache_roots.append(Path(tempfile.gettempdir()) / "fastembed_cache")
+    cache_roots.append(Path.home() / ".cache" / "fastembed")
+
+    repo_dir_name = f"models--Qdrant--{onnx_repo_suffix}"
+    for root in cache_roots:
+        snapshots_dir = root / repo_dir_name / "snapshots"
+        if snapshots_dir.is_dir() and any(snapshots_dir.rglob("*.onnx")):
+            return True
+    return False
+
+
+@pytest.fixture(autouse=True)
+def _mock_uncached_fastembed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Avoids multi-second/offline HuggingFace downloads when ONNX models aren't cached."""
+    bge_cached = _is_fastembed_model_cached("bge-small-en-v1.5-onnx-Q")
+    minilm_cached = _is_fastembed_model_cached("all-MiniLM-L6-v2-onnx")
+    if bge_cached and minilm_cached:
+        return
+
+    original_get_inner = LazyFastEmbedEmbeddings._get_inner
+    deterministic = _DeterministicEmbeddings()
+
+    def _safe_get_inner(self: LazyFastEmbedEmbeddings) -> Embeddings:
+        if self.model_name == "sentence-transformers/all-MiniLM-L6-v2" and not minilm_cached:
+            return deterministic
+        if self.model_name == "BAAI/bge-small-en-v1.5" and not bge_cached:
+            return deterministic
+        return original_get_inner(self)
+
+    monkeypatch.setattr(LazyFastEmbedEmbeddings, "_get_inner", _safe_get_inner)
+
+
+def test_embedding_resolution() -> None:
+    """Tests default BGE FastEmbed, MiniLM alias/factory, and custom embedding passthrough."""
     emb_default = resolve_embedding()
-    assert emb_default is not None
+    assert isinstance(emb_default, LazyFastEmbedEmbeddings)
+    assert emb_default.model_name == "BAAI/bge-small-en-v1.5"
     vec_def = emb_default.embed_query("testing default embedding")
     assert len(vec_def) == 384
 
-    # MiniLM via shorthand string
     emb_minilm = resolve_embedding("minilm")
-    assert emb_minilm is not None
+    assert isinstance(emb_minilm, LazyFastEmbedEmbeddings)
+    assert emb_minilm.model_name == "sentence-transformers/all-MiniLM-L6-v2"
     vec_mini = emb_minilm.embed_query("testing minilm embedding")
     assert len(vec_mini) == 384
 
-    # MiniLM factory function
     emb_factory = minilm()
-    assert emb_factory is not None
+    assert isinstance(emb_factory, LazyFastEmbedEmbeddings)
+    assert emb_factory.model_name == "sentence-transformers/all-MiniLM-L6-v2"
     vec_fac = emb_factory.embed_query("testing minilm factory")
     assert len(vec_fac) == 384
 
-    # Custom callable / mock embedding
     class MockCustomEmbedding:
-        def embed_documents(self, texts):
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
             return [[0.1, 0.2, 0.3] for _ in texts]
 
-        def embed_query(self, text):
+        def embed_query(self, text: str) -> list[float]:
             return [0.1, 0.2, 0.3]
 
     mock_emb = MockCustomEmbedding()
     resolved_mock = resolve_embedding(mock_emb)
     assert resolved_mock is mock_emb
     assert resolved_mock.embed_query("test") == [0.1, 0.2, 0.3]
-    print("    ✓ Embedding resolution works for defaults, MiniLM, and custom objects!")
 
 
-def test_chroma_with_minilm():
-    print("[2] Testing ChromaDB with MiniLM embeddings...")
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        db_path = Path(tmp_dir) / "chroma_minilm"
+def test_chroma_with_minilm(tmp_path: Path) -> None:
+    """Tests ChromaDB vector storage with MiniLM embedding alias."""
+    db_path = tmp_path / "chroma_minilm"
+    db = chromadb(path=db_path, embedding="minilm")
+    storage = vectorStorage(database=db)
 
-        # Developer passes embedding="minilm"
-        db = chromadb(path=db_path, embedding="minilm")
-        storage = vectorStorage(database=db)
+    docs = [
+        Document(page_content="Synapse supports pluggable MiniLM ONNX embeddings.", metadata={"source": "test"}),
+        Document(page_content="Apples and bananas are nutritious fruits.", metadata={"source": "food"}),
+    ]
+    storage.add_documents(docs)
+    assert storage.count() == 2
 
-        docs = [
-            Document(page_content="Synapse supports pluggable MiniLM ONNX embeddings.", metadata={"source": "test"}),
-            Document(page_content="Apples and bananas are nutritious fruits.", metadata={"source": "food"}),
-        ]
-        storage.add_documents(docs)
-        assert storage.count() == 2
-
-        results = storage.similarity_search("MiniLM embedding models", k=1)
-        assert len(results) == 1
-        assert "MiniLM" in results[0].page_content
-        print("    ✓ ChromaDB with MiniLM embedding verified!")
+    results = storage.similarity_search("MiniLM embedding models", k=1)
+    assert len(results) == 1
+    assert "MiniLM" in results[0].page_content
 
 
-def test_qdrant_with_minilm_and_fastembed():
-    print("[3] Testing QdrantDB with MiniLM and FastEmbed embeddings...")
-    # Qdrant in-memory with MiniLM
+def test_qdrant_with_minilm_and_fastembed() -> None:
+    """Tests Qdrant in-memory storage with MiniLM and FastEmbed BGE embeddings."""
     q_mini = qdrant(location=":memory:", embedding="minilm")
     docs = [
         Document(page_content="Qdrant vector engine running with MiniLM.", metadata={"engine": "qdrant"}),
@@ -91,15 +147,13 @@ def test_qdrant_with_minilm_and_fastembed():
     assert len(search_res) == 1
     assert "Qdrant" in search_res[0].page_content
 
-    # Qdrant in-memory with FastEmbed BGE
     q_bge = qdrant(location=":memory:", embedding="fastembed")
     q_bge.add_documents([Document(page_content="Qdrant with BGE embeddings.", metadata={})])
     assert q_bge.count() == 1
-    print("    ✓ Qdrant with MiniLM and FastEmbed embeddings verified!")
 
 
-def test_in_memory_db_with_minilm():
-    print("[4] Testing InMemoryDB with MiniLM embeddings...")
+def test_in_memory_db_with_minilm() -> None:
+    """Tests InMemoryDB with MiniLM embeddings."""
     mem_db = in_memory(embedding="minilm")
     mem_db.add_documents([
         Document(page_content="Ephemeral RAM storage running MiniLM vectors.", metadata={"id": "ram"}),
@@ -109,15 +163,15 @@ def test_in_memory_db_with_minilm():
     matches = mem_db.similarity_search("RAM vectors", k=1)
     assert len(matches) == 1
     assert "MiniLM" in matches[0].page_content
-    print("    ✓ InMemoryDB with MiniLM embedding verified!")
 
 
-def test_base_app_with_custom_embedding():
-    print("[5] Testing BaseApp integration with MiniLM vector storage...")
+def test_base_app_with_custom_embedding(tmp_path: Path) -> None:
+    """Tests BaseApp integration with MiniLM vector storage."""
     storage = vectorStorage(database=in_memory(embedding="minilm"))
 
     app = BaseApp(
         title="MiniLM Intelligence",
+        data_dir=tmp_path / "app_data",
         model=OllamaModel(),
         persistent_storage=storage,
     )
@@ -130,13 +184,7 @@ def test_base_app_with_custom_embedding():
     results = app.vector_store.similarity_search("compact vectors", k=1)
     assert len(results) == 1
     assert "384-dimensional" in results[0].page_content
-    print("    ✓ BaseApp integration with MiniLM storage verified!")
 
 
 if __name__ == "__main__":
-    test_embedding_resolution()
-    test_chroma_with_minilm()
-    test_qdrant_with_minilm_and_fastembed()
-    test_in_memory_db_with_minilm()
-    test_base_app_with_custom_embedding()
-    print("\n🎉 ALL EMBEDDING TESTS PASSED!")
+    raise SystemExit(pytest.main([__file__, "-v"]))

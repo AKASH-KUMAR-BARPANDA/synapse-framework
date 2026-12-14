@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +96,9 @@ class GooglePhotosConnector(BaseConnector):
         if tool_name == "search_photos":
             query = str(args.get("query", ""))
             max_results = int(args.get("max_results", 10))
-            return self.search_photos(query=query, max_results=max_results)
+            return await asyncio.to_thread(
+                self.search_photos, query=query, max_results=max_results
+            )
         raise ValueError(
             f"Unknown tool '{tool_name}' for connector '{self.name}'"
         )

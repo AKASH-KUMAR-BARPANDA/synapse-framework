@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import inspect
 import json
 import os
+import sqlite3
 import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
@@ -13,10 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from langchain_core.documents import Document
 from pydantic import BaseModel, Field
 
@@ -54,6 +56,12 @@ class ChatRequestPayload(BaseModel):
         default_factory=list, description="Conversation history."
     )
     use_rag: bool = Field(default=True, description="Enable Hybrid RAG and Multi-MCP tool calls.")
+    session_id: str | None = Field(
+        default=None, description="Optional session identifier for persistent multi-turn memory."
+    )
+    use_tools: bool = Field(
+        default=True, description="Enable automated multi-step MCP connector tool routing."
+    )
 
 
 class SyncRequestPayload(BaseModel):
@@ -97,7 +105,7 @@ class BaseApp:
         self,
         name: str = "Synapse AI",
         description: str = "Multi-MCP & Hybrid RAG Framework",
-        version: str = "0.2.6",
+        version: str = "0.2.7",
         model: BaseModelProvider | None = None,
         connectors: list[BaseConnector] | BaseConnector | None = None,
         skills: Skill | Sequence[Skill] | str | Path | None = None,
@@ -108,6 +116,12 @@ class BaseApp:
         mlflow_tracking: bool = False,
         mlflow_experiment: str | None = None,
         mlflow_tracking_uri: str | None = None,
+        max_tool_steps: int = 3,
+        session_memory: bool = False,
+        cors_origins: list[str] | None = None,
+        api_key: str | None = None,
+        max_hops: int = 2,
+        auto_extract_graph: bool = False,
         *,
         title: str | None = None,
         app_name: str | None = None,
@@ -137,6 +151,8 @@ class BaseApp:
         self.name = app_name or title or name
         self.description = description
         self.version = version
+        self.max_hops = max(1, int(max_hops))
+        self.auto_extract_graph = bool(auto_extract_graph)
 
         resolved_data_dir = Path(data_dir or DEFAULT_DATA_DIR)
         self.data_dir = resolved_data_dir
@@ -240,6 +256,123 @@ class BaseApp:
         )
 
         self._fastapi_app: FastAPI | None = None
+        self.max_tool_steps = max(1, int(max_tool_steps))
+        self.session_memory = bool(session_memory)
+        self.cors_origins = list(cors_origins) if cors_origins is not None else None
+        self.api_key = api_key
+        self._sessions: dict[str, list[dict[str, str]]] = {}
+        self._session_db_path: Path | None = None
+
+        is_persistent_vs = False
+        if self.vector_store is not None:
+            db_obj = getattr(self.vector_store, "database", self.vector_store)
+            db_cls = type(db_obj).__name__.lower()
+            if "inmemory" not in db_cls and getattr(db_obj, "location", None) != ":memory:":
+                is_persistent_vs = True
+
+        if self.session_memory or is_persistent_vs:
+            resolved_data_dir.mkdir(parents=True, exist_ok=True)
+            self._session_db_path = resolved_data_dir / "sessions.db"
+            self._init_session_db()
+
+    def _init_session_db(self) -> None:
+        """Initializes SQLite session persistence and loads any saved sessions."""
+        if self._session_db_path is None:
+            return
+        conn = sqlite3.connect(self._session_db_path)
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        session_id TEXT PRIMARY KEY,
+                        messages_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                rows = conn.execute(
+                    "SELECT session_id, messages_json FROM sessions ORDER BY updated_at ASC"
+                ).fetchall()
+            for sid, msgs_json in rows:
+                try:
+                    loaded = json.loads(msgs_json)
+                    if isinstance(loaded, list):
+                        self._sessions[str(sid)] = [
+                            {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+                            for m in loaded
+                            if isinstance(m, dict)
+                        ]
+                except json.JSONDecodeError:
+                    continue
+        finally:
+            conn.close()
+
+    def _save_session_to_db(self, session_id: str, messages: list[dict[str, str]]) -> None:
+        if self._session_db_path is None:
+            return
+        conn = sqlite3.connect(self._session_db_path)
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO sessions (session_id, messages_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        messages_json = excluded.messages_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        session_id,
+                        json.dumps(messages),
+                        datetime.now(timezone.utc).isoformat(),
+                    ),
+                )
+        finally:
+            conn.close()
+
+    def _delete_session_from_db(self, session_id: str) -> None:
+        if self._session_db_path is None:
+            return
+        conn = sqlite3.connect(self._session_db_path)
+        try:
+            with conn:
+                conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+        finally:
+            conn.close()
+
+    def get_session(self, session_id: str) -> list[dict[str, str]]:
+        """Returns stored conversation turns for a session ID."""
+        return [dict(m) for m in self._sessions.get(session_id, [])]
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        """Returns metadata summaries for all active conversation sessions."""
+        return [
+            {"session_id": sid, "message_count": len(msgs)}
+            for sid, msgs in self._sessions.items()
+        ]
+
+    def append_session_turns(
+        self, session_id: str, turns: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        """Appends message turns to a session and persists to SQLite if enabled."""
+        history = self._sessions.setdefault(session_id, [])
+        for turn in turns:
+            history.append(
+                {
+                    "role": str(turn.get("role", "user")),
+                    "content": str(turn.get("content", "")),
+                }
+            )
+        self._save_session_to_db(session_id, history)
+        return history
+
+    def delete_session(self, session_id: str) -> bool:
+        """Deletes a session from memory and SQLite storage if present."""
+        existed = session_id in self._sessions
+        self._sessions.pop(session_id, None)
+        self._delete_session_from_db(session_id)
+        return existed
 
     @property
     def title(self) -> str:
@@ -352,13 +485,23 @@ class BaseApp:
                 return s
         return None
 
-    def add_resource(self, resource: Resource | str | Path | Any) -> Any:
+    def add_resource(
+        self,
+        resource: Resource | str | Path | Any,
+        extract_graph: bool | None = None,
+    ) -> Any:
         """Registers and indexes a Resource or list of resources into vector storage and knowledge graph."""
         if isinstance(resource, (list, tuple)) and not isinstance(resource, (str, Path)):
-            return [self.add_resource(r) for r in resource]
+            return [self.add_resource(r, extract_graph=extract_graph) for r in resource]
         res = resource if isinstance(resource, Resource) else Resource(documents=resource)
         self._resources.append(res)
-        res.index_into(self.vector_store, self.graph_store)
+        should_extract = self.auto_extract_graph if extract_graph is None else bool(extract_graph)
+        res.index_into(
+            self.vector_store,
+            self.graph_store,
+            extract_graph=should_extract,
+            model=self.model,
+        )
         if self.vector_store is not None:
             try:
                 self.sync_state["items_synced"] = max(
@@ -399,8 +542,17 @@ class BaseApp:
         args = arguments or {}
         raw_result = await conn.call_tool(tool_name, args)
 
+        is_tool_error = (
+            isinstance(raw_result, dict)
+            and "error" in raw_result
+            and len(raw_result) <= 2
+            and set(raw_result.keys()) <= {"error", "detail"}
+        )
+
         records: list[dict[str, Any]] = []
-        if isinstance(raw_result, list):
+        if is_tool_error:
+            records = []
+        elif isinstance(raw_result, list):
             records = [r if isinstance(r, dict) else {"result": r} for r in raw_result]
         elif isinstance(raw_result, dict):
             records = [raw_result]
@@ -477,7 +629,14 @@ class BaseApp:
             self.sync_state["items_synced"] = self.sync_state.get("items_synced", 0) + len(records)
 
         arg_str = ", ".join(f"{k}='{v}'" for k, v in args.items())
-        if formatted_items:
+        err_msg: str | None = None
+        if is_tool_error:
+            err_msg = str(raw_result.get("error", "Unknown tool error"))
+            section_text = (
+                f"### LIVE {connector_name.upper()} TOOL ERROR "
+                f"({tool_name}, {arg_str}):\n{err_msg}"
+            )
+        elif formatted_items:
             section_text = (
                 f"### LIVE {connector_name.upper()} TOOL RESULTS "
                 f"({tool_name}, {arg_str}, {len(records)} item(s)):\n"
@@ -497,10 +656,24 @@ class BaseApp:
             "section_text": section_text,
             "live_chunks": live_chunks,
             "live_triples": live_triples,
+            "error": err_msg,
         }
 
-    async def route_and_execute(self, user_message: str) -> dict[str, Any]:
-        """Routes a prompt to appropriate connector tools and executes them."""
+    @staticmethod
+    def _tool_call_key(server: str, tool: str, arguments: dict[str, Any]) -> tuple[str, str, str]:
+        """Builds a canonical deduplication key for a (server, tool, sorted_args) call."""
+        try:
+            args_key = json.dumps(arguments, sort_keys=True, default=str)
+        except Exception:
+            args_key = repr(sorted((str(k), str(v)) for k, v in arguments.items()))
+        return (server, tool, args_key)
+
+    async def _iter_tool_steps(
+        self,
+        user_message: str,
+        max_tool_steps: int | None = None,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Runs multi-step tool routing and execution, yielding tool_start/tool_result events."""
         clean_msg = (user_message or "").strip().lower()
         conversational_greetings = {
             "hi",
@@ -527,12 +700,16 @@ class BaseApp:
             "ping",
         }
         if clean_msg in conversational_greetings:
-            return {
-                "tool_calls": [],
-                "context_sections": [],
-                "live_chunks": [],
-                "live_triples": [],
+            yield {
+                "type": "_batch_summary",
+                "data": {
+                    "tool_calls": [],
+                    "context_sections": [],
+                    "live_chunks": [],
+                    "live_triples": [],
+                },
             }
+            return
 
         candidate_tools: list[dict[str, Any]] = []
         fallback_calls: list[dict[str, Any]] = []
@@ -548,7 +725,6 @@ class BaseApp:
             matching_active_conns.append(conn)
 
         if matching_active_conns:
-            # Parallel tool list discovery across active connectors
             tool_lists = await asyncio.gather(
                 *(conn.list_tools() for conn in matching_active_conns),
                 return_exceptions=True,
@@ -582,101 +758,210 @@ class BaseApp:
             )
 
         if not candidate_tools:
-            return {
-                "tool_calls": [],
-                "context_sections": unauth_notes,
-                "live_chunks": [],
-                "live_triples": [],
+            yield {
+                "type": "_batch_summary",
+                "data": {
+                    "tool_calls": [],
+                    "context_sections": unauth_notes,
+                    "live_chunks": [],
+                    "live_triples": [],
+                },
             }
+            return
 
-        decided = await self.model.decide_tool_calls(
-            user_message=user_message,
-            candidate_tools=candidate_tools,
-            fallback_calls=fallback_calls,
+        effective_max_steps = max(
+            1, int(max_tool_steps if max_tool_steps is not None else self.max_tool_steps)
         )
-
         context_sections: list[str] = list(unauth_notes)
         live_chunks: list[dict[str, Any]] = []
         live_triples: list[str] = []
         executed: list[dict[str, Any]] = []
+        seen_calls: set[tuple[str, str, str]] = set()
+        step_summaries: list[str] = []
 
-        for call in decided:
-            srv = call.get("server", "")
-            tl = call.get("tool", "")
-            args = dict(call.get("arguments") or {})
-
-            conn = self.get_connector(srv)
-            if conn:
-                defaults = conn.default_args_builder(user_message)
-                for k, v in defaults.items():
-                    if k not in args or args[k] in (None, ""):
-                        args[k] = v
-
-            try:
-                res = await self.execute_tool_and_index(
-                    connector_name=srv,
-                    tool_name=tl,
-                    arguments=args,
-                    extract_graph=False,
+        for step in range(1, effective_max_steps + 1):
+            if step == 1:
+                prompt_for_model = user_message
+                step_fallbacks: list[dict[str, Any]] | None = fallback_calls
+            else:
+                summary_snippet = "\n".join(step_summaries)[-2000:]
+                prompt_for_model = (
+                    f"Original user request: {user_message}\n\n"
+                    f"Tool results fetched so far:\n{summary_snippet}\n\n"
+                    "If additional follow-up tool calls are needed to answer the request, return them. "
+                    "Otherwise return an empty tool_calls list."
                 )
-                context_sections.append(res["section_text"])
-                live_chunks.extend(res["live_chunks"])
-                live_triples.extend(res["live_triples"])
-                executed.append(
-                    {
+                step_fallbacks = None
+
+            decided = await self.model.decide_tool_calls(
+                user_message=prompt_for_model,
+                candidate_tools=candidate_tools,
+                fallback_calls=step_fallbacks,
+            )
+            if not decided:
+                break
+
+            step_calls: list[tuple[str, str, dict[str, Any]]] = []
+            for call in decided:
+                srv = str(call.get("server") or "")
+                tl = str(call.get("tool") or "")
+                args = dict(call.get("arguments") or {})
+
+                conn = self.get_connector(srv)
+                if conn and (not args or tl == conn.default_tool):
+                    defaults = conn.default_args_builder(user_message)
+                    for k, v in defaults.items():
+                        if k not in args or args[k] in (None, ""):
+                            args[k] = v
+
+                call_key = self._tool_call_key(srv, tl, args)
+                if call_key in seen_calls:
+                    continue
+                seen_calls.add(call_key)
+                step_calls.append((srv, tl, args))
+
+            if not step_calls:
+                break
+
+            for srv, tl, args in step_calls:
+                yield {
+                    "type": "tool_start",
+                    "data": {
+                        "step": step,
                         "server": srv,
                         "tool": tl,
                         "arguments": args,
-                        "items_fetched": len(res["records"]),
+                    },
+                }
+                try:
+                    res = await self.execute_tool_and_index(
+                        connector_name=srv,
+                        tool_name=tl,
+                        arguments=args,
+                        extract_graph=False,
+                    )
+                    context_sections.append(res["section_text"])
+                    live_chunks.extend(res["live_chunks"])
+                    live_triples.extend(res["live_triples"])
+                    items_count = len(res["records"])
+                    err_val = res.get("error")
+                    executed.append(
+                        {
+                            "server": srv,
+                            "tool": tl,
+                            "arguments": args,
+                            "items_fetched": items_count,
+                            **({"error": err_val} if err_val else {}),
+                        }
+                    )
+                    step_summaries.append(res["section_text"][:800])
+                    yield {
+                        "type": "tool_result",
+                        "data": {
+                            "step": step,
+                            "server": srv,
+                            "tool": tl,
+                            "items_fetched": items_count,
+                            "error": err_val,
+                        },
                     }
-                )
-            except Exception as err:
-                context_sections.append(f"### {srv.upper()} NOTE:\nLive fetch ({tl}) error: {err}.")
+                except Exception as err:
+                    err_str = str(err)
+                    context_sections.append(
+                        f"### {srv.upper()} NOTE:\nLive fetch ({tl}) error: {err_str}."
+                    )
+                    step_summaries.append(f"[{srv}.{tl}] Error: {err_str}")
+                    yield {
+                        "type": "tool_result",
+                        "data": {
+                            "step": step,
+                            "server": srv,
+                            "tool": tl,
+                            "items_fetched": 0,
+                            "error": err_str,
+                        },
+                    }
 
-        return {
-            "tool_calls": executed,
-            "context_sections": context_sections,
-            "live_chunks": live_chunks,
-            "live_triples": live_triples,
+        yield {
+            "type": "_batch_summary",
+            "data": {
+                "tool_calls": executed,
+                "context_sections": context_sections,
+                "live_chunks": live_chunks,
+                "live_triples": live_triples,
+            },
         }
+
+    async def route_and_execute(
+        self,
+        user_message: str,
+        max_tool_steps: int | None = None,
+    ) -> dict[str, Any]:
+        """Routes a prompt to appropriate connector tools and executes them across up to max_tool_steps."""
+        summary: dict[str, Any] = {
+            "tool_calls": [],
+            "context_sections": [],
+            "live_chunks": [],
+            "live_triples": [],
+        }
+        async for ev in self._iter_tool_steps(user_message, max_tool_steps=max_tool_steps):
+            if ev["type"] == "_batch_summary":
+                summary = ev["data"]
+        return summary
 
     async def chat_stream(
         self,
         message: str,
-        history: list[ChatMessagePayload] | None = None,
+        history: list[ChatMessagePayload] | list[dict[str, str]] | None = None,
         use_rag: bool = True,
+        session_id: str | None = None,
+        use_tools: bool = True,
+        max_tool_steps: int | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        """Streams a chat response token-by-token with live RAG and tool events."""
+        """Streams a chat response token-by-token with live RAG, session memory, and tool events."""
         context_sections: list[str] = []
         live_tool_chunks: list[dict[str, Any]] = []
         live_tool_triples: list[str] = []
         executed_tools: list[dict[str, Any]] = []
 
-        # 1. On-demand tool calling
-        try:
-            batch = await self.route_and_execute(message)
-            executed_tools = batch.get("tool_calls", [])
-            context_sections.extend(batch.get("context_sections", []))
-            live_tool_chunks.extend(batch.get("live_chunks", []))
-            live_tool_triples.extend(batch.get("live_triples", []))
-        except Exception as e:
-            context_sections.append(f"### TOOL ROUTER NOTE:\nError: {e}")
+        # 1. On-demand multi-step tool calling
+        if use_tools:
+            try:
+                batch: dict[str, Any] = {}
+                async for ev in self._iter_tool_steps(message, max_tool_steps=max_tool_steps):
+                    if ev["type"] in ("tool_start", "tool_result"):
+                        yield ev
+                    elif ev["type"] == "_batch_summary":
+                        batch = ev["data"]
+                executed_tools = batch.get("tool_calls", [])
+                context_sections.extend(batch.get("context_sections", []))
+                live_tool_chunks.extend(batch.get("live_chunks", []))
+                live_tool_triples.extend(batch.get("live_triples", []))
+            except Exception as e:
+                context_sections.append(f"### TOOL ROUTER NOTE:\nError: {e}")
 
         # 2. Local Hybrid RAG retrieval (run off-thread to keep asyncio event loop responsive)
-        if use_rag or live_tool_chunks:
-            retrieval = await asyncio.to_thread(self.rag_engine.retrieve_context, message)
+        if use_rag:
+            retrieval = await asyncio.to_thread(
+                self.rag_engine.retrieve_context,
+                message,
+                max_hops=self.max_hops,
+            )
             rag_str = retrieval.get("formatted_context", "")
             if rag_str and rag_str != "No relevant past context or graph facts found.":
                 context_sections.append(rag_str)
+        else:
+            retrieval = {"chunks": [], "graph_triples": [], "entities_detected": []}
 
-            merged_chunks = list(live_tool_chunks)
-            for c in retrieval.get("chunks", []):
-                merged_chunks.append(c)
+        merged_chunks = list(live_tool_chunks)
+        for c in retrieval.get("chunks", []):
+            merged_chunks.append(c)
 
-            merged_triples = list(
-                dict.fromkeys(live_tool_triples + retrieval.get("graph_triples", []))
-            )
+        merged_triples = list(
+            dict.fromkeys(live_tool_triples + retrieval.get("graph_triples", []))
+        )
 
+        if use_rag or live_tool_chunks or executed_tools:
             first_call = executed_tools[0] if executed_tools else None
             context_data = {
                 "chunks": merged_chunks[:6],
@@ -708,9 +993,23 @@ class BaseApp:
             f"{skills_section}"
         )
 
+        # Load prior session turns automatically when history is empty and session_id is given
+        effective_history: list[Any]
+        if history:
+            effective_history = list(history)
+        elif session_id:
+            effective_history = self.get_session(session_id)
+        else:
+            effective_history = []
+
         messages = [{"role": "system", "content": system_prompt}]
-        for turn in history or []:
-            messages.append({"role": turn.role, "content": turn.content})
+        for turn in effective_history:
+            if isinstance(turn, dict):
+                messages.append(
+                    {"role": str(turn.get("role", "user")), "content": str(turn.get("content", ""))}
+                )
+            else:
+                messages.append({"role": turn.role, "content": turn.content})
         messages.append({"role": "user", "content": message})
 
         t_start = time.perf_counter()
@@ -720,10 +1019,21 @@ class BaseApp:
             yield {"type": "token", "data": token}
 
         latency_ms = (time.perf_counter() - t_start) * 1000.0
+        assistant_response = "".join(full_tokens)
+
+        if session_id:
+            self.append_session_turns(
+                session_id,
+                [
+                    {"role": "user", "content": message},
+                    {"role": "assistant", "content": assistant_response},
+                ],
+            )
+
         if getattr(self, "mlflow_tracker", None) and self.mlflow_tracker.is_available():
             self.mlflow_tracker.log_chat_turn(
                 message=message,
-                response="".join(full_tokens),
+                response=assistant_response,
                 latency_ms=latency_ms,
                 model=getattr(self.model, "model_name", "custom"),
                 chunks_retrieved=len(merged_chunks)
@@ -735,17 +1045,30 @@ class BaseApp:
                 tools_executed=executed_tools,
             )
 
-        yield {"type": "done", "data": {}}
+        yield {
+            "type": "done",
+            "data": {"latency_ms": round(latency_ms, 2), "session_id": session_id},
+        }
 
     async def chat(
         self,
         message: str,
-        history: list[ChatMessagePayload] | None = None,
+        history: list[ChatMessagePayload] | list[dict[str, str]] | None = None,
         use_rag: bool = True,
+        session_id: str | None = None,
+        use_tools: bool = True,
+        max_tool_steps: int | None = None,
     ) -> str:
         """Executes a complete non-streaming chat turn and returns the response string."""
         buf = []
-        async for event in self.chat_stream(message, history, use_rag):
+        async for event in self.chat_stream(
+            message,
+            history,
+            use_rag,
+            session_id=session_id,
+            use_tools=use_tools,
+            max_tool_steps=max_tool_steps,
+        ):
             if event["type"] == "token":
                 buf.append(event["data"])
         return "".join(buf)
@@ -770,28 +1093,53 @@ class BaseApp:
             lifespan=lifespan,
         )
 
+        resolved_origins = app_ref.cors_origins if app_ref.cors_origins is not None else ["*"]
+        allow_creds = app_ref.cors_origins is not None and "*" not in resolved_origins
         api.add_middleware(
             CORSMiddleware,
-            allow_origins=["*"],
-            allow_credentials=True,
+            allow_origins=resolved_origins,
+            allow_credentials=allow_creds,
             allow_methods=["*"],
             allow_headers=["*"],
         )
 
-        app_ref = self
+        async def _require_api_key(request: Request) -> None:
+            if not app_ref.api_key:
+                return
+            expected = app_ref.api_key
+            provided: str | None = request.headers.get("X-API-Key")
+            if not provided:
+                auth_header = request.headers.get("Authorization", "")
+                if auth_header.lower().startswith("bearer "):
+                    provided = auth_header[7:].strip()
+            if not provided or not hmac.compare_digest(provided, expected):
+                raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+        auth_deps = [Depends(_require_api_key)]
 
         # ---------------- Chat Route ----------------
-        @api.post("/chat", tags=["Chat"])
+        @api.post("/chat", tags=["Chat"], dependencies=auth_deps)
         async def chat_route(req: ChatRequestPayload):
             async def event_generator():
                 try:
-                    async for ev in app_ref.chat_stream(req.message, req.history, req.use_rag):
-                        if ev["type"] == "context":
+                    async for ev in app_ref.chat_stream(
+                        req.message,
+                        req.history,
+                        req.use_rag,
+                        session_id=req.session_id,
+                        use_tools=req.use_tools,
+                    ):
+                        ev_type = ev["type"]
+                        if ev_type == "tool_start":
+                            yield f"event: tool_start\ndata: {json.dumps(ev['data'])}\n\n"
+                        elif ev_type == "tool_result":
+                            yield f"event: tool_result\ndata: {json.dumps(ev['data'])}\n\n"
+                        elif ev_type == "context":
                             yield f"event: context\ndata: {json.dumps(ev['data'])}\n\n"
-                        elif ev["type"] == "token":
+                        elif ev_type == "token":
                             yield f"event: delta\ndata: {json.dumps({'token': ev['data']})}\n\n"
-                        elif ev["type"] == "done":
-                            yield "event: done\ndata: {}\n\n"
+                        elif ev_type == "done":
+                            yield f"event: done\ndata: {json.dumps(ev['data'])}\n\n"
                 except Exception as err:
                     yield f"event: error\ndata: {json.dumps({'stage': 'chat', 'detail': str(err)})}\n\n"
 
@@ -805,10 +1153,25 @@ class BaseApp:
                 },
             )
 
+        # ---------------- Session Memory Routes ----------------
+        @api.get("/sessions", tags=["Sessions"], dependencies=auth_deps)
+        def list_sessions_route():
+            return {"sessions": app_ref.list_sessions()}
+
+        @api.get("/sessions/{session_id}", tags=["Sessions"], dependencies=auth_deps)
+        def get_session_route(session_id: str):
+            if session_id not in app_ref._sessions:
+                raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+            return {"session_id": session_id, "messages": app_ref.get_session(session_id)}
+
+        @api.delete("/sessions/{session_id}", tags=["Sessions"], dependencies=auth_deps)
+        def delete_session_route(session_id: str):
+            if not app_ref.delete_session(session_id):
+                raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+            return {"status": "deleted", "session_id": session_id}
+
         # ---------------- Connectors & Sync Routes ----------------
-        @api.get("/sync/servers", tags=["Sync"])
-        @api.get("/connectors", tags=["Sync"])
-        def list_servers():
+        def _servers_payload() -> dict[str, Any]:
             return {
                 "servers": [
                     {
@@ -821,11 +1184,27 @@ class BaseApp:
                 ]
             }
 
-        @api.get("/sync/status", tags=["Sync"])
+        @api.get("/sync/servers", tags=["Sync"], dependencies=auth_deps)
+        def list_sync_servers():
+            return _servers_payload()
+
+        @api.get("/connectors", tags=["Sync"])
+        def list_servers():
+            return _servers_payload()
+
+        @api.get("/connectors/{name}/tools", tags=["Sync"])
+        async def connector_tools_route(name: str):
+            conn = app_ref.get_connector(name)
+            if not conn:
+                raise HTTPException(status_code=404, detail=f"Connector '{name}' not found.")
+            tools = await conn.list_tools()
+            return {"connector": name, "tools": tools}
+
+        @api.get("/sync/status", tags=["Sync"], dependencies=auth_deps)
         def sync_status():
             return app_ref.sync_state
 
-        @api.post("/sync/{connector_name}", tags=["Sync"])
+        @api.post("/sync/{connector_name}", tags=["Sync"], dependencies=auth_deps)
         async def sync_endpoint(
             connector_name: str,
             req: SyncRequestPayload,
@@ -850,6 +1229,7 @@ class BaseApp:
             async def _bg_task():
                 app_ref.sync_state["is_syncing"] = True
                 app_ref.sync_state["source"] = connector_name
+                app_ref.sync_state["error"] = None
                 app_ref.sync_state["progress"] = f"Syncing {connector_name}..."
                 try:
                     await app_ref.execute_tool_and_index(
@@ -873,7 +1253,7 @@ class BaseApp:
             }
 
         # ---------------- Auth Routes ----------------
-        @api.get("/auth/status", tags=["Auth"])
+        @api.get("/auth/status", tags=["Auth"], dependencies=auth_deps)
         def auth_status():
             out = {}
             for c in app_ref.list_connectors():
@@ -904,16 +1284,19 @@ class BaseApp:
                 }
             return out
 
-        @api.post("/auth/gmail/upload-credentials", tags=["Auth"])
+        @api.post("/auth/gmail/upload-credentials", tags=["Auth"], dependencies=auth_deps)
         async def upload_creds(file: UploadFile = File(...)):
             content = await file.read()
             gmail_conn = app_ref.get_connector("gmail")
             if isinstance(gmail_conn, GmailConnector):
-                saved_path = gmail_conn.oauth.save_credentials(content)
+                try:
+                    saved_path = gmail_conn.oauth.save_credentials(content)
+                except (ValueError, json.JSONDecodeError) as err:
+                    raise HTTPException(status_code=400, detail=str(err)) from err
                 return {"status": "saved", "path": str(saved_path)}
             return {"status": "error", "message": "Gmail connector not registered."}
 
-        @api.post("/auth/gmail/login", tags=["Auth"])
+        @api.post("/auth/gmail/login", tags=["Auth"], dependencies=auth_deps)
         def login_gmail_route():
             gmail_conn = app_ref.get_connector("gmail")
             if isinstance(gmail_conn, GmailConnector):
@@ -921,7 +1304,7 @@ class BaseApp:
                 return {"status": "success", "authenticated": creds.valid}
             return {"status": "error", "message": "Gmail connector not registered."}
 
-        @api.post("/auth/gmail/disconnect", tags=["Auth"])
+        @api.post("/auth/gmail/disconnect", tags=["Auth"], dependencies=auth_deps)
         def disconnect_gmail_route():
             gmail_conn = app_ref.get_connector("gmail")
             if isinstance(gmail_conn, GmailConnector):
@@ -1013,6 +1396,7 @@ class BaseApp:
                 "connectors_count": len(app_ref._connectors),
                 "skills_count": len(app_ref._skills),
                 "resources_count": len(app_ref._resources),
+                "auth_required": bool(app_ref.api_key),
             }
 
         @api.get("/", response_class=HTMLResponse, tags=["Inspector"])
@@ -1032,13 +1416,20 @@ class BaseApp:
         def list_resources_route():
             return {"resources": [r.to_dict() for r in app_ref.list_resources()]}
 
-        # ---------------- Static Previews ----------------
-        if self.data_dir.exists():
-            api.mount(
-                "/preview",
-                StaticFiles(directory=str(self.data_dir), html=True),
-                name="preview",
-            )
+        # ---------------- Static Previews (Allowlisted Safe Extensions Only) ----------------
+        allowed_preview_suffixes = {".html", ".htm", ".png", ".jpg", ".jpeg", ".svg", ".css", ".js"}
+
+        @api.get("/preview/{file_path:path}", tags=["System"])
+        def safe_preview_file(file_path: str):
+            base_dir = app_ref.data_dir.resolve()
+            if not base_dir.exists():
+                raise HTTPException(status_code=404, detail="Preview directory not found.")
+            target = (base_dir / (file_path or "graph_preview.html")).resolve()
+            if not target.is_relative_to(base_dir) or not target.is_file():
+                raise HTTPException(status_code=404, detail="Preview file not found.")
+            if target.suffix.lower() not in allowed_preview_suffixes:
+                raise HTTPException(status_code=403, detail="File type is not permitted via /preview.")
+            return FileResponse(target)
 
         @api.get("/health", tags=["System"])
         async def health_probe():
@@ -1085,18 +1476,35 @@ class BaseApp:
                     g_count = 0
 
             storage_status = "disabled"
+            vector_backend_key = "chroma_db"
             if app_ref.vector_store is not None:
+                db_obj = getattr(app_ref.vector_store, "database", app_ref.vector_store)
+                db_cls = type(db_obj).__name__.lower()
+                if "qdrant" in db_cls:
+                    vector_backend_key = "qdrant"
+                elif "pgvector" in db_cls:
+                    vector_backend_key = "pgvector"
+                elif "inmemory" in db_cls:
+                    vector_backend_key = "in_memory"
                 storage_status = (
                     "ready"
                     if (chroma_path.exists() or hasattr(app_ref.vector_store, "database"))
                     else "initialized"
                 )
 
-            services_dict = {
+            services_dict: dict[str, str] = {
                 provider_type: model_status,
-                "chroma_db": storage_status,
-                "gmail_connector": "connected" if gmail_ready else "disconnected",
+                vector_backend_key: storage_status,
             }
+            if vector_backend_key != "chroma_db" and app_ref.vector_store is None:
+                services_dict["chroma_db"] = "disabled"
+            if gmail_conn is not None or not app_ref._connectors:
+                services_dict["gmail_connector"] = "connected" if gmail_ready else "disconnected"
+            for conn in app_ref.list_connectors():
+                if conn.name != "gmail":
+                    services_dict[f"{conn.name}_connector"] = (
+                        "connected" if conn.is_authenticated() else "disconnected"
+                    )
 
             return {
                 "status": "online",
@@ -1130,12 +1538,21 @@ class BaseApp:
         return self.fastapi_app
 
     async def aclose(self) -> None:
-        """Asynchronously cleans up model, vector database, and graph store resources."""
+        """Asynchronously cleans up model, connector, vector database, and graph store resources."""
         if hasattr(self.model, "close") and callable(self.model.close):
             try:
                 await self.model.close()
             except Exception:
                 pass  # nosec B110
+        for conn in self._connectors.values():
+            aclose_fn = getattr(conn, "aclose", None)
+            if callable(aclose_fn):
+                try:
+                    res = aclose_fn()
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception:
+                    pass  # nosec B110
         if (
             self.graph_store is not None
             and hasattr(self.graph_store, "driver")
@@ -1149,11 +1566,11 @@ class BaseApp:
     def close(self) -> None:
         """Synchronously closes all application resources."""
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
+            try:
+                loop = asyncio.get_running_loop()
                 loop.create_task(self.aclose())
-            else:
-                loop.run_until_complete(self.aclose())
+            except RuntimeError:
+                asyncio.run(self.aclose())
         except Exception:
             pass  # nosec B110
 
@@ -1163,10 +1580,10 @@ class BaseApp:
 
         return MCPExporter.create_mcp_server(self, name=name or self.name)
 
-    def run_mcp(self, transport: str = "stdio") -> None:
-        """Runs all app connectors as an official MCP server over stdio or SSE."""
+    def run_mcp(self, transport: str = "stdio", **kwargs: Any) -> None:
+        """Runs all app connectors as an official MCP server over stdio, SSE, or HTTP."""
         server = self.to_mcp_server()
-        server.run(transport=transport)
+        server.run(transport=transport, **kwargs)
 
     def run(
         self,

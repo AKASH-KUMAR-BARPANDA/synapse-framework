@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from synapse.config import DESIGN_TOKENS
 from synapse.graph.base import BaseGraphStore
+
+
+def _sanitize_cypher_rel_type(relation: str) -> str:
+    """Sanitizes a relation label into a safe Neo4j relationship type identifier."""
+    cleaned = re.sub(r"[^A-Z0-9_]", "_", (relation or "").strip().upper())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    if not cleaned:
+        return "RELATED_TO"
+    if cleaned[0].isdigit():
+        return f"REL_{cleaned}"
+    return cleaned
 
 
 class Neo4jGraph(BaseGraphStore):
@@ -77,7 +89,7 @@ class Neo4jGraph(BaseGraphStore):
         self.add_node_entity(source, entity_type=source_type)
         self.add_node_entity(target, entity_type=target_type)
 
-        clean_rel = relation.strip().upper().replace(" ", "_")
+        clean_rel = _sanitize_cypher_rel_type(relation)
         query = f"""
         MATCH (s:Entity {{name: $source}})
         MATCH (t:Entity {{name: $target}})
@@ -87,16 +99,29 @@ class Neo4jGraph(BaseGraphStore):
         with self.driver.session(database=self.database) as session:
             session.run(query, source=source, target=target, props=metadata or {})
 
+    def match_entities(self, query: str) -> list[str]:
+        if not self.driver:
+            return self._fallback.match_entities(query)
+        terms = [t.lower() for t in self.extract_query_terms(query)]
+        if not terms:
+            return []
+        cypher = """
+        MATCH (n:Entity)
+        WHERE toLower(n.name) IN $terms
+        RETURN n.name AS name
+        """
+        with self.driver.session(database=self.database) as session:
+            result = session.run(cypher, terms=terms)
+            return [str(rec["name"]) for rec in result if rec.get("name")]
+
     def find_relation_for(self, entity: str) -> list[str]:
         if not self.driver:
             return self._fallback.find_relation_for(entity)
 
         facts: list[str] = []
         query = """
-        MATCH (s:Entity {name: $entity})-[r]->(t:Entity)
-        RETURN s.name as source, type(r) as relation, t.name as target
-        UNION
-        MATCH (s:Entity)-[r]->(t:Entity {name: $entity})
+        MATCH (s:Entity)-[r]->(t:Entity)
+        WHERE toLower(s.name) = toLower($entity) OR toLower(t.name) = toLower($entity)
         RETURN s.name as source, type(r) as relation, t.name as target
         """
         with self.driver.session(database=self.database) as session:
@@ -105,6 +130,43 @@ class Neo4jGraph(BaseGraphStore):
                 facts.append(
                     f"{record['source']} -> {record['relation']} -> {record['target']}"
                 )
+        return facts
+
+    def find_neighborhood(
+        self,
+        entity: str,
+        max_hops: int = 2,
+        max_facts: int = 30,
+    ) -> list[str]:
+        """Finds multi-hop relational facts around an entity using a bounded Cypher path query."""
+        if not self.driver:
+            return self._fallback.find_neighborhood(
+                entity, max_hops=max_hops, max_facts=max_facts
+            )
+
+        clean_entity = (entity or "").strip()
+        if not clean_entity or max_hops < 1 or max_facts < 1:
+            return []
+
+        hops = max(1, min(int(max_hops), 4))
+        limit = max(1, int(max_facts))
+        query = (
+            f"MATCH p=(n:Entity)-[r*1..{hops}]-(m:Entity) "
+            "WHERE toLower(n.name) = toLower($entity) "
+            "UNWIND relationships(p) AS rel "
+            "RETURN DISTINCT startNode(rel).name AS source, type(rel) AS relation, "
+            "endNode(rel).name AS target "
+            "LIMIT $limit"
+        )
+        facts: list[str] = []
+        seen: set[str] = set()
+        with self.driver.session(database=self.database) as session:
+            result = session.run(query, entity=clean_entity, limit=limit)
+            for record in result:
+                fact = f"{record['source']} -> {record['relation']} -> {record['target']}"
+                if fact not in seen:
+                    seen.add(fact)
+                    facts.append(fact)
         return facts
 
     def get_3d_payload(self) -> dict[str, Any]:

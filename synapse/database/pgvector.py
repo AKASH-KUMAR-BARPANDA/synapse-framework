@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+import warnings
 from typing import Any, Union
 
 from langchain_core.documents import Document
 
 from synapse.database.base import BaseVectorDB
 from synapse.embeddings import resolve_embedding
+
+logger = logging.getLogger("synapse.database.pgvector")
 
 
 class PGVectorDB(BaseVectorDB):
@@ -38,9 +42,18 @@ class PGVectorDB(BaseVectorDB):
                 collection_name=collection_name,
                 embedding_function=self.embedding_function,
             )
-        except Exception:
+            self._fallback = None
+        except Exception as err:
+            warnings.warn(
+                f"PGVector unavailable ({err}); falling back to ephemeral InMemoryDB.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            logger.warning("PGVector unavailable (%s); falling back to InMemoryDB.", err)
             from synapse.database.memory import InMemoryDB
+
             self._fallback = InMemoryDB(
+                embedding=embedding,
                 embedding_model=embedding_model,
                 embedding_function=self.embedding_function,
             )
@@ -66,11 +79,28 @@ class PGVectorDB(BaseVectorDB):
             if filter_dict:
                 return self.store.similarity_search(query=query, k=k, filter=filter_dict)
             return self.store.similarity_search(query=query, k=k)
-        return self._fallback.similarity_search(query=query, k=k, filter_dict=filter_dict)
+        return self._fallback.similarity_search(
+            query=query,
+            k=k,
+            filter_dict=filter_dict,
+            query_embedding=query_embedding,
+        )
 
     def count(self) -> int:
         if self.store:
-            return 0
+            try:
+                from sqlalchemy import func, select
+
+                with self.store._make_sync_session() as session:
+                    col = self.store.get_collection(session)
+                    if col is None:
+                        return 0
+                    stmt = select(func.count(self.store.EmbeddingStore.id)).where(
+                        self.store.EmbeddingStore.collection_id == col.uuid
+                    )
+                    return int(session.scalar(stmt) or 0)
+            except Exception:
+                return 0
         return self._fallback.count()
 
     def clear(self) -> None:

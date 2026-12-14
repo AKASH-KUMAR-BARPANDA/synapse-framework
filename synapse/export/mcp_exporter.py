@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -41,9 +42,129 @@ class MCPExporter:
             port=port,
         )
 
+    @staticmethod
+    def _get_cached_tool_defs(conn: Any) -> list[dict[str, Any]]:
+        """Returns cached or static MCP tool schema definitions when present."""
+        raw = getattr(conn, "_tools_cache", None)
+        if not raw:
+            raw = getattr(conn, "static_tools", None)
+        if not isinstance(raw, list):
+            return []
+        return [item for item in raw if isinstance(item, dict) and item.get("name")]
+
+    @staticmethod
+    def _extract_tool_schema(tool_def: dict[str, Any]) -> dict[str, Any]:
+        """Extracts a normalized JSON Schema object from a tool definition dict."""
+        schema = (
+            tool_def.get("inputSchema")
+            or tool_def.get("input_schema")
+            or tool_def.get("parameters")
+        )
+        if isinstance(schema, dict) and schema:
+            return schema
+        return {"type": "object", "properties": {}}
+
+    @staticmethod
+    def _make_call_tool_proxy(
+        c_instance: Any,
+        t_action: str,
+        doc_str: str,
+        input_schema: dict[str, Any] | None = None,
+    ) -> Callable[..., Any]:
+        """Builds an async MCPServer tool wrapper forwarding calls to ``conn.call_tool``."""
+        c_name = getattr(c_instance, "name", "tool")
+
+        async def _invoke(args: dict[str, Any]) -> str:
+            if inspect.iscoroutinefunction(c_instance.call_tool):
+                res = await c_instance.call_tool(t_action, args)
+            else:
+                res = c_instance.call_tool(t_action, args)
+            if isinstance(res, (dict, list)):
+                return json.dumps(res, indent=2)
+            return str(res)
+
+        if input_schema is None:
+            async def dynamic_tool(query: str = "", max_results: int = 5) -> str:
+                return await _invoke({"query": query, "max_results": max_results})
+
+            dynamic_tool.__name__ = f"{c_name}_{t_action}"
+            dynamic_tool.__doc__ = doc_str
+            return dynamic_tool
+
+        props = input_schema.get("properties") or {}
+        required = set(input_schema.get("required") or [])
+        json_to_py: dict[str, Any] = {
+            "string": str,
+            "integer": int,
+            "number": float,
+            "boolean": bool,
+            "array": list,
+            "object": dict,
+        }
+        params: list[inspect.Parameter] = []
+        annotations: dict[str, Any] = {"return": str}
+        explicit_defaults: set[str] = set()
+
+        if isinstance(props, dict):
+            for pname, pinfo in props.items():
+                if not isinstance(pname, str) or not pname.isidentifier():
+                    continue
+                info = pinfo if isinstance(pinfo, dict) else {}
+                raw_type = info.get("type", "string")
+                if isinstance(raw_type, list):
+                    raw_type = next((t for t in raw_type if t != "null"), "string")
+                py_type = json_to_py.get(str(raw_type), Any)
+                if pname in required:
+                    default = inspect.Parameter.empty
+                    annotations[pname] = py_type
+                elif "default" in info:
+                    default = info["default"]
+                    explicit_defaults.add(pname)
+                    annotations[pname] = py_type
+                else:
+                    default = None
+                    annotations[pname] = py_type | None
+                params.append(
+                    inspect.Parameter(
+                        pname,
+                        inspect.Parameter.KEYWORD_ONLY,
+                        default=default,
+                        annotation=annotations[pname],
+                    )
+                )
+
+        async def schema_proxy(**kwargs: Any) -> str:
+            filtered = {
+                k: v
+                for k, v in kwargs.items()
+                if v is not None or k in explicit_defaults or k in required
+            }
+            return await _invoke(filtered)
+
+        schema_proxy.__name__ = f"{c_name}_{t_action}"
+        schema_proxy.__doc__ = doc_str
+        schema_proxy.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+            parameters=params,
+            return_annotation=str,
+        )
+        schema_proxy.__annotations__ = annotations
+        return schema_proxy
+
+    @staticmethod
+    def _unique_tool_name(base_name: str, registered_tools: set[str]) -> str:
+        """Returns a non-colliding tool name against ``registered_tools``."""
+        if base_name not in registered_tools:
+            return base_name
+        idx = 2
+        while f"{base_name}_{idx}" in registered_tools:
+            idx += 1
+        return f"{base_name}_{idx}"
+
     @classmethod
     def to_tools_list(cls, source: Any) -> list[dict[str, Any]]:
         """Extracts standard MCP tool definitions from BaseApp or list of connectors."""
+        from synapse.connectors.factory import build_tool_input_schema
+
         connectors = cls._resolve_connectors(source)
         tools_list: list[dict[str, Any]] = []
 
@@ -58,30 +179,46 @@ class MCPExporter:
 
             if isinstance(raw_tools, dict) and raw_tools:
                 for t_name, t_func in raw_tools.items():
-                    doc = getattr(t_func, "__doc__", "") or f"{t_name} tool provided by {c_name}"
+                    doc = inspect.getdoc(t_func) or f"{t_name} tool provided by {c_name}"
+                    schema = build_tool_input_schema(t_func)
                     tools_list.append({
                         "name": f"{c_name}_{t_name}" if c_name not in t_name else t_name,
                         "description": doc.strip(),
                         "server": c_name,
+                        "inputSchema": schema,
+                    })
+            else:
+                cached_tools = cls._get_cached_tool_defs(conn)
+                if cached_tools:
+                    for t_def in cached_tools:
+                        t_name = str(t_def["name"])
+                        t_doc = str(
+                            t_def.get("description")
+                            or c_desc
+                            or f"{t_name} tool provided by {c_name}"
+                        ).strip()
+                        schema = cls._extract_tool_schema(t_def)
+                        tools_list.append({
+                            "name": f"{c_name}_{t_name}" if c_name not in t_name else t_name,
+                            "description": t_doc,
+                            "server": c_name,
+                            "inputSchema": schema,
+                        })
+                elif hasattr(conn, "default_tool") and conn.default_tool:
+                    tools_list.append({
+                        "name": f"{c_name}_{conn.default_tool}",
+                        "description": c_desc or f"Tool for {c_name}",
+                        "server": c_name,
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "query": {"type": "string", "description": "Search query or input parameter"}
+                                "query": {
+                                    "type": "string",
+                                    "description": "Search query or input parameter",
+                                }
                             },
                         },
                     })
-            elif hasattr(conn, "default_tool") and conn.default_tool:
-                tools_list.append({
-                    "name": f"{c_name}_{conn.default_tool}",
-                    "description": c_desc or f"Tool for {c_name}",
-                    "server": c_name,
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string", "description": "Search query or input parameter"}
-                        },
-                    },
-                })
 
         return tools_list
 
@@ -99,10 +236,15 @@ class MCPExporter:
             )
 
         server_name = name or getattr(source, "title", getattr(source, "name", "synapse"))
-        server = MCPServer(name=server_name)
+        server_version = str(getattr(source, "version", "") or "")
+        try:
+            server = MCPServer(name=server_name, version=server_version)
+        except TypeError:
+            server = MCPServer(name=server_name)
 
         # ---------------- 1. Register Connector Tools ----------------
         connectors = cls._resolve_connectors(source)
+        registered_tools: set[str] = set()
         for conn in connectors:
             c_name = getattr(conn, "name", "tool")
             raw_tools = (
@@ -113,35 +255,60 @@ class MCPExporter:
 
             if isinstance(raw_tools, dict) and raw_tools:
                 for t_name, t_func in raw_tools.items():
-                    doc = getattr(t_func, "__doc__", "") or f"Execute {t_name} via {c_name}"
+                    doc = (inspect.getdoc(t_func) or f"Execute {t_name} via {c_name}").strip()
                     t_alias = f"{c_name}_{t_name}" if c_name not in t_name else t_name
-                    server.add_tool(t_func, name=t_name, description=doc.strip())
-                    if t_alias != t_name:
-                        try:
-                            server.add_tool(t_func, name=t_alias, description=doc.strip())
-                        except Exception:
-                            pass  # nosec B110
+                    if t_name not in registered_tools:
+                        server.add_tool(t_func, name=t_name, description=doc)
+                        registered_tools.add(t_name)
+                        if t_alias != t_name and t_alias not in registered_tools:
+                            try:
+                                server.add_tool(t_func, name=t_alias, description=doc)
+                                registered_tools.add(t_alias)
+                            except Exception:
+                                pass  # nosec B110
+                    else:
+                        unique_alias = cls._unique_tool_name(t_alias, registered_tools)
+                        server.add_tool(t_func, name=unique_alias, description=doc)
+                        registered_tools.add(unique_alias)
             elif hasattr(conn, "call_tool"):
-                default_t = getattr(conn, "default_tool", "search")
-                doc = getattr(conn, "description", f"Search {c_name}")
-
-                def _make_adapter(c_instance: Any, t_action: str, doc_str: str) -> Callable[..., Any]:
-                    async def dynamic_tool(query: str = "", max_results: int = 5) -> str:
-                        args: dict[str, Any] = {"query": query, "max_results": max_results}
-                        if inspect.iscoroutinefunction(c_instance.call_tool):
-                            res = await c_instance.call_tool(t_action, args)
-                        else:
-                            res = c_instance.call_tool(t_action, args)
-                        if isinstance(res, (dict, list)):
-                            return json.dumps(res, indent=2)
-                        return str(res)
-
-                    dynamic_tool.__name__ = f"{c_instance.name}_{t_action}"
-                    dynamic_tool.__doc__ = doc_str
-                    return dynamic_tool
-
-                adapter = _make_adapter(conn, default_t, doc)
-                server.add_tool(adapter, name=f"{c_name}_{default_t}", description=doc)
+                cached_tools = cls._get_cached_tool_defs(conn)
+                if cached_tools:
+                    for t_def in cached_tools:
+                        t_name = str(t_def["name"])
+                        t_doc = str(
+                            t_def.get("description")
+                            or getattr(conn, "description", "")
+                            or f"Execute {t_name} via {c_name}"
+                        ).strip()
+                        schema = cls._extract_tool_schema(t_def)
+                        proxy = cls._make_call_tool_proxy(
+                            conn, t_name, t_doc, input_schema=schema
+                        )
+                        t_alias = f"{c_name}_{t_name}" if c_name not in t_name else t_name
+                        preferred = t_name if t_name not in registered_tools else t_alias
+                        reg_name = cls._unique_tool_name(preferred, registered_tools)
+                        server.add_tool(proxy, name=reg_name, description=t_doc)
+                        registered_tools.add(reg_name)
+                        if t_alias != reg_name and t_alias not in registered_tools:
+                            try:
+                                server.add_tool(proxy, name=t_alias, description=t_doc)
+                                registered_tools.add(t_alias)
+                            except Exception:
+                                pass  # nosec B110
+                else:
+                    default_t = getattr(conn, "default_tool", "") or "search"
+                    doc = getattr(conn, "description", "") or f"Search {c_name}"
+                    adapter = cls._make_call_tool_proxy(
+                        conn, default_t, doc, input_schema=None
+                    )
+                    base_name = (
+                        f"{c_name}_{default_t}"
+                        if c_name not in default_t
+                        else default_t
+                    )
+                    reg_name = cls._unique_tool_name(base_name, registered_tools)
+                    server.add_tool(adapter, name=reg_name, description=doc)
+                    registered_tools.add(reg_name)
 
         # ---------------- 2. Framework Core Tools ----------------
         if hasattr(source, "rag_engine") and source.rag_engine is not None:
@@ -149,28 +316,32 @@ class MCPExporter:
 
             async def synapse_rag_search(query: str, top_k: int = 4) -> str:
                 """Retrieves relevant semantic document chunks and knowledge graph facts using Synapse Hybrid RAG."""
-                ctx = rag_ref.retrieve_context(query, k=top_k)
+                ctx = await asyncio.to_thread(rag_ref.retrieve_context, query, k=top_k)
                 return ctx.get("formatted_context", "No relevant context found.")
 
+            rag_tool_name = cls._unique_tool_name("synapse_rag_search", registered_tools)
             server.add_tool(
                 synapse_rag_search,
-                name="synapse_rag_search",
+                name=rag_tool_name,
                 description="Hybrid semantic RAG search across indexed documents and knowledge graph",
             )
+            registered_tools.add(rag_tool_name)
 
         if hasattr(source, "graph_store") and source.graph_store is not None:
             graph_ref = source.graph_store
 
             async def synapse_graph_query(entity: str) -> str:
                 """Queries semantic knowledge graph relations and relational facts connected to an entity."""
-                facts = graph_ref.find_relation_for(entity)
+                facts = await asyncio.to_thread(graph_ref.find_relation_for, entity)
                 return "\n".join(facts) if facts else f"No relations found for '{entity}'."
 
+            graph_tool_name = cls._unique_tool_name("synapse_graph_query", registered_tools)
             server.add_tool(
                 synapse_graph_query,
-                name="synapse_graph_query",
+                name=graph_tool_name,
                 description="Query relational knowledge graph facts and relations connected to an entity",
             )
+            registered_tools.add(graph_tool_name)
 
         # ---------------- 3. Register MCP Prompts ----------------
         @server.prompt(

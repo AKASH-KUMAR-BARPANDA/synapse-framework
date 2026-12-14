@@ -103,6 +103,7 @@ class BaseConnector(ABC):
         """
         rec_id = str(
             record.get("id")
+            or record.get("path")
             or record.get("url")
             or hashlib.sha256(str(record).encode("utf-8")).hexdigest()[:12]
         )
@@ -223,8 +224,8 @@ class BaseConnector(ABC):
         from synapse.export.mcp_exporter import MCPExporter
         return MCPExporter.create_mcp_server(self, name=name or self.name)
 
-    def run_mcp(self, transport: str = "stdio") -> None:
-        """Runs this connector as a standalone MCP server over stdio or SSE."""
+    def run_mcp(self, transport: str = "stdio", **kwargs: Any) -> None:
+        """Runs this connector as a standalone MCP server over stdio, SSE, or HTTP."""
         server = self.to_mcp_server()
-        server.run(transport=transport)
+        server.run(transport=transport, **kwargs)
 

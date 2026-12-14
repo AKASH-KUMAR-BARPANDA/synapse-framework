@@ -541,8 +541,8 @@ Explore relational topologies, entity clusters, and multi-hop paths in an intera
   <img src="assets/graph_preview.png" width="100%" alt="Synapse 3D Knowledge Graph" style="border-radius: 12px; border: 1px solid #27272a; box-shadow: 0 8px 28px rgba(0,0,0,0.5);"/>
 </p>
 
-### 3. Connectors & Synchronization Hub (`/connectors`)
-Audit registered tools, OAuth tokens, and execute manual background indexing:
+### 3. Connectors & Synchronization Hub (`/inspector` & `GET /connectors`)
+Audit registered tools, OAuth tokens, and execute manual background indexing from the Inspector's Connectors tab or REST API:
 
 <p align="center">
   <img src="assets/connectors_preview.png" width="100%" alt="Synapse Connectors View" style="border-radius: 12px; border: 1px solid #27272a; box-shadow: 0 8px 28px rgba(0,0,0,0.5);"/>

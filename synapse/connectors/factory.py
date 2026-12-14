@@ -4,12 +4,105 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import types
+import typing
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Union, get_args, get_origin
 
 from synapse.connectors.base import BaseConnector
 from synapse.connectors.mcp_wrapper import MCPConnector
+
+
+def _annotation_to_json_type(annotation: Any) -> str:
+    """Maps a Python type annotation (including stringified annotations) to a JSON Schema type."""
+    if annotation is inspect.Parameter.empty or annotation is Any:
+        return "string"
+
+    if isinstance(annotation, str):
+        clean = annotation.strip().lower()
+        # Handle 'int | None' or 'Optional[int]'
+        if "|" in clean:
+            parts = [p.strip() for p in clean.split("|") if p.strip() != "none"]
+            clean = parts[0] if parts else "string"
+        if clean.startswith("optional[") and clean.endswith("]"):
+            clean = clean[9:-1].strip()
+        if clean.startswith("list") or clean.startswith("sequence"):
+            return "array"
+        if clean.startswith("dict") or clean.startswith("mapping"):
+            return "object"
+        return {
+            "int": "integer",
+            "integer": "integer",
+            "float": "number",
+            "number": "number",
+            "bool": "boolean",
+            "boolean": "boolean",
+            "list": "array",
+            "tuple": "array",
+            "set": "array",
+            "dict": "object",
+            "str": "string",
+            "string": "string",
+        }.get(clean, "string")
+
+    origin = get_origin(annotation)
+    if origin is Union or origin is types.UnionType:
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if non_none:
+            return _annotation_to_json_type(non_none[0])
+        return "string"
+    if origin in (list, tuple, set):
+        return "array"
+    if origin is dict:
+        return "object"
+
+    if annotation is int:
+        return "integer"
+    if annotation is float:
+        return "number"
+    if annotation is bool:
+        return "boolean"
+    if annotation in (list, tuple, set):
+        return "array"
+    if annotation is dict:
+        return "object"
+    return "string"
+
+
+def build_tool_input_schema(func: Callable[..., Any]) -> dict[str, Any]:
+    """Builds a JSON Schema inputSchema dictionary for a Python callable."""
+    props: dict[str, Any] = {}
+    required: list[str] = []
+    try:
+        try:
+            type_hints = typing.get_type_hints(func)
+        except Exception:
+            type_hints = {}
+        sig = inspect.signature(func)
+        for param_name, param in sig.parameters.items():
+            if param_name in ("self", "cls") or param.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                continue
+            resolved_ann = type_hints.get(param_name, param.annotation)
+            prop_info: dict[str, Any] = {"type": _annotation_to_json_type(resolved_ann)}
+            if param.default is inspect.Parameter.empty:
+                required.append(param_name)
+            else:
+                prop_info["default"] = param.default
+            props[param_name] = prop_info
+    except Exception:
+        pass  # nosec B110
+
+    schema_obj: dict[str, Any] = {
+        "type": "object",
+        "properties": props,
+    }
+    if required:
+        schema_obj["required"] = required
+    return schema_obj
 
 
 class FunctionalConnector(BaseConnector):
@@ -60,40 +153,7 @@ class FunctionalConnector(BaseConnector):
         schemas: list[dict[str, Any]] = []
         for tool_name, func in self.tools_dict.items():
             doc = inspect.getdoc(func) or f"Execute {tool_name}."
-            props: dict[str, Any] = {}
-            required: list[str] = []
-            try:
-                sig = inspect.signature(func)
-                for param_name, param in sig.parameters.items():
-                    if param_name in ("self", "cls"):
-                        continue
-                    p_type = "string"
-                    if param.annotation is int:
-                        p_type = "integer"
-                    elif param.annotation is float:
-                        p_type = "number"
-                    elif param.annotation is bool:
-                        p_type = "boolean"
-                    elif param.annotation is list:
-                        p_type = "array"
-                    elif param.annotation is dict:
-                        p_type = "object"
-
-                    prop_info: dict[str, Any] = {"type": p_type}
-                    if param.default is inspect.Parameter.empty:
-                        required.append(param_name)
-                    else:
-                        prop_info["default"] = param.default
-                    props[param_name] = prop_info
-            except Exception:
-                pass  # nosec B110
-
-            schema_obj: dict[str, Any] = {
-                "type": "object",
-                "properties": props,
-            }
-            if required:
-                schema_obj["required"] = required
+            schema_obj = build_tool_input_schema(func)
 
             schemas.append({
                 "server": self.name,

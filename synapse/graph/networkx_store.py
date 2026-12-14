@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -116,17 +117,40 @@ class NetworkXGraph(BaseGraphStore):
                 self.add_relation(s, r, t, source_type=st, target_type=tt, metadata=meta, auto_save=False)
         self.save()
 
+    def match_entities(self, query: str) -> list[str]:
+        """Matches query n-grams and capitalized tokens against indexed graph nodes."""
+        candidates: list[str] = []
+        seen: set[str] = set()
+        for term in self.extract_query_terms(query):
+            resolved = None
+            if term in self.graph:
+                resolved = term
+            else:
+                resolved = self._lower_node_map.get(term.lower())
+            if resolved and resolved not in seen:
+                seen.add(resolved)
+                candidates.append(resolved)
+        return candidates
+
+    def _resolve_node(self, entity: str) -> str | None:
+        """Resolves an entity name against the graph using case-insensitive fallback."""
+        clean = (entity or "").strip()
+        if not clean:
+            return None
+        if clean in self.graph:
+            return clean
+        found = self._lower_node_map.get(clean.lower())
+        if found and found in self.graph:
+            return str(found)
+        return None
+
     def find_relation_for(self, entity: str) -> list[str]:
         """Finds all relational facts directly connected to an entity."""
-        facts: list[str] = []
-        clean = entity.strip()
-        if clean not in self.graph:
-            # O(1) case-insensitive lookup
-            found = self._lower_node_map.get(clean.lower())
-            if not found:
-                return facts
-            clean = str(found)
+        clean = self._resolve_node(entity)
+        if not clean:
+            return []
 
+        facts: list[str] = []
         # Outgoing edges
         for _, target, data in self.graph.out_edges(clean, data=True):
             rel = data.get("relation", "RELATION")
@@ -136,6 +160,50 @@ class NetworkXGraph(BaseGraphStore):
         for source, _, data in self.graph.in_edges(clean, data=True):
             rel = data.get("relation", "RELATION")
             facts.append(f"{source} -> {rel} -> {clean}")
+
+        return facts
+
+    def find_neighborhood(
+        self,
+        entity: str,
+        max_hops: int = 2,
+        max_facts: int = 30,
+    ) -> list[str]:
+        """Performs direct BFS over NetworkX out_edges and in_edges up to `max_hops`."""
+        if max_hops < 1 or max_facts < 1:
+            return []
+        start = self._resolve_node(entity)
+        if not start:
+            return []
+
+        visited: set[str] = {start}
+        queue: deque[tuple[str, int]] = deque([(start, 0)])
+        facts: list[str] = []
+        seen_facts: set[str] = set()
+
+        while queue:
+            current, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+
+            neighbors_and_facts: list[tuple[str, str]] = []
+            for _, target, data in self.graph.out_edges(current, data=True):
+                rel = data.get("relation", "RELATION")
+                neighbors_and_facts.append((str(target), f"{current} -> {rel} -> {target}"))
+            for source, _, data in self.graph.in_edges(current, data=True):
+                rel = data.get("relation", "RELATION")
+                neighbors_and_facts.append((str(source), f"{source} -> {rel} -> {current}"))
+
+            for neighbor, fact in neighbors_and_facts:
+                if fact not in seen_facts:
+                    seen_facts.add(fact)
+                    facts.append(fact)
+                    if len(facts) >= max_facts:
+                        return facts
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    if depth + 1 < max_hops:
+                        queue.append((neighbor, depth + 1))
 
         return facts
 

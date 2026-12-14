@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
+import uuid
+import warnings
 from typing import Any, Union
 
 from langchain_core.documents import Document
 
 from synapse.database.base import BaseVectorDB
 from synapse.embeddings import resolve_embedding
+
+logger = logging.getLogger("synapse.database.qdrant")
 
 
 class QdrantDB(BaseVectorDB):
@@ -34,40 +39,105 @@ class QdrantDB(BaseVectorDB):
             embedding=embedding or embedding_function or embedding_model,
             **kwargs,
         )
+        self.client: Any = None
+        self.store: Any = None
+        self._models: Any = None
+        self._fallback: Any = None
 
         try:
-            from langchain_community.vectorstores import Qdrant
-            from qdrant_client import QdrantClient
+            from qdrant_client import QdrantClient, models
 
+            self._models = models
             if url is not None:
                 self.client = QdrantClient(url=url, api_key=api_key)
             elif path is not None:
                 self.client = QdrantClient(path=path)
             else:
                 self.client = QdrantClient(location=location or ":memory:")
-
-            self.store = Qdrant(
-                client=self.client,
-                collection_name=collection_name,
-                embeddings=self.embedding_function,
-            )
+            # Expose client as .store marker so callers checking `db.store` see active Qdrant mode
+            self.store = self.client
         except ImportError:
-            # Fallback wrapper if qdrant-client is not installed
+            warnings.warn(
+                "qdrant-client is not installed; QdrantDB is falling back to ephemeral InMemoryDB. "
+                "Install it with: pip install 'synapse-framework[qdrant]'",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            logger.warning("qdrant-client not installed; falling back to InMemoryDB.")
             from synapse.database.memory import InMemoryDB
+
             self._fallback = InMemoryDB(
+                embedding=embedding,
                 embedding_model=embedding_model,
                 embedding_function=self.embedding_function,
             )
-            self.store = None
+
+    def _ensure_collection(self, vector_size: int) -> None:
+        """Creates the Qdrant collection if it does not already exist."""
+        if not self.client.collection_exists(self.collection_name):
+            self.client.create_collection(
+                collection_name=self.collection_name,
+                vectors_config=self._models.VectorParams(
+                    size=vector_size,
+                    distance=self._models.Distance.COSINE,
+                ),
+            )
+
+    @staticmethod
+    def _point_id_for_doc(doc: Document) -> str:
+        chunk_id = doc.metadata.get("chunk_id")
+        if chunk_id:
+            return str(uuid.uuid5(uuid.NAMESPACE_OID, str(chunk_id)))
+        return str(uuid.uuid4())
 
     def add_documents(
         self,
         documents: list[Document],
         embeddings: list[list[float]] | None = None,
     ) -> list[str]:
-        if self.store:
-            return self.store.add_documents(documents)
-        return self._fallback.add_documents(documents, embeddings)
+        """Upserts documents into Qdrant."""
+        if not documents:
+            return []
+
+        if self._fallback is not None:
+            return self._fallback.add_documents(documents, embeddings)
+
+        texts = [doc.page_content for doc in documents]
+        vecs = embeddings or self.embedding_function.embed_documents(texts)
+        if not vecs:
+            return []
+
+        self._ensure_collection(len(vecs[0]))
+        points: list[Any] = []
+        ids: list[str] = []
+        for doc, vec in zip(documents, vecs):
+            pid = self._point_id_for_doc(doc)
+            ids.append(pid)
+            points.append(
+                self._models.PointStruct(
+                    id=pid,
+                    vector=list(vec),
+                    payload={
+                        "page_content": doc.page_content,
+                        "metadata": dict(doc.metadata),
+                    },
+                )
+            )
+
+        self.client.upsert(collection_name=self.collection_name, points=points)
+        return ids
+
+    def _build_filter(self, filter_dict: dict[str, Any] | None) -> Any:
+        if not filter_dict:
+            return None
+        conditions = [
+            self._models.FieldCondition(
+                key=f"metadata.{k}",
+                match=self._models.MatchValue(value=v),
+            )
+            for k, v in filter_dict.items()
+        ]
+        return self._models.Filter(must=conditions)
 
     def similarity_search(
         self,
@@ -76,34 +146,64 @@ class QdrantDB(BaseVectorDB):
         filter_dict: dict[str, Any] | None = None,
         query_embedding: list[float] | None = None,
     ) -> list[Document]:
-        if self.store:
-            if filter_dict:
-                return self.store.similarity_search(query=query, k=k, filter=filter_dict)
-            return self.store.similarity_search(query=query, k=k)
-        return self._fallback.similarity_search(query=query, k=k, filter_dict=filter_dict)
+        """Performs nearest-neighbor search in Qdrant."""
+        if self._fallback is not None:
+            return self._fallback.similarity_search(
+                query=query,
+                k=k,
+                filter_dict=filter_dict,
+                query_embedding=query_embedding,
+            )
+
+        if k <= 0 or not self.client.collection_exists(self.collection_name):
+            return []
+
+        q_vec = query_embedding or self.embedding_function.embed_query(query)
+        q_filter = self._build_filter(filter_dict)
+        res = self.client.query_points(
+            collection_name=self.collection_name,
+            query=list(q_vec),
+            query_filter=q_filter,
+            limit=k,
+        )
+        docs: list[Document] = []
+        for pt in getattr(res, "points", []) or []:
+            payload = pt.payload or {}
+            docs.append(
+                Document(
+                    page_content=str(payload.get("page_content", "")),
+                    metadata=dict(payload.get("metadata") or {}),
+                )
+            )
+        return docs
 
     def count(self) -> int:
-        if self.store:
-            try:
-                res = self.client.get_collection(self.collection_name)
-                return (
-                    getattr(res, "points_count", None)
-                    or getattr(res, "vectors_count", 0)
-                    or getattr(res, "indexed_vectors_count", 0)
-                    or 0
-                )
-            except Exception:
+        """Returns the number of points stored in the Qdrant collection."""
+        if self._fallback is not None:
+            return self._fallback.count()
+        try:
+            if not self.client.collection_exists(self.collection_name):
                 return 0
-        return self._fallback.count()
+            res = self.client.get_collection(self.collection_name)
+            return int(
+                getattr(res, "points_count", None)
+                or getattr(res, "vectors_count", None)
+                or getattr(res, "indexed_vectors_count", None)
+                or 0
+            )
+        except Exception:
+            return 0
 
     def clear(self) -> None:
-        if self.store:
-            try:
-                self.client.delete_collection(self.collection_name)
-            except Exception:
-                pass  # nosec B110
-        else:
+        """Deletes the Qdrant collection so future writes start clean."""
+        if self._fallback is not None:
             self._fallback.clear()
+            return
+        try:
+            if self.client.collection_exists(self.collection_name):
+                self.client.delete_collection(self.collection_name)
+        except Exception:
+            pass  # nosec B110
 
 
 def qdrant(

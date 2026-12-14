@@ -41,6 +41,8 @@ class VectorStorage:
         collection_name: str = DEFAULT_CHROMA_COLLECTION,
         embedding: str | Any | None = None,
         embedding_model: str | None = None,
+        *,
+        persist_directory: str | Path | None = None,
         **kwargs: Any,
     ) -> None:
         """Initializes the VectorStorage container.
@@ -51,13 +53,14 @@ class VectorStorage:
             collection_name: Collection name. Defaults to 'synapse_memory'.
             embedding: Embedding model name ('fastembed', 'minilm', 'openai', etc.) or Embeddings object.
             embedding_model: Backward-compatible alias for embedding model name.
+            persist_directory: Backward-compatible alias for persist_dir.
             **kwargs: Extra database parameters.
         """
         if database is not None:
             self.database = database
         else:
             # Default to ChromaDB backend
-            target_path = persist_dir or DEFAULT_CHROMA_DIR
+            target_path = persist_dir or persist_directory or DEFAULT_CHROMA_DIR
             self.database = ChromaDB(
                 path=target_path,
                 collection_name=collection_name,

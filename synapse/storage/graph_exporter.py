@@ -68,15 +68,16 @@ class GraphExporter:
     def render_html(cls, graph_source: Any) -> str:
         """Renders a self-contained 3D WebGL visualizer HTML string."""
         payload = cls.to_webgl_json(graph_source)
-        payload_json = json.dumps(payload, indent=2)
-        palettes_json = json.dumps(DESIGN_TOKENS["palettes"], indent=2)
+        # Escape '</' as '<\/' to prevent </script> breakout XSS when embedded in HTML
+        payload_json = json.dumps(payload, indent=2).replace("</", "<\\/")
+        palettes_json = json.dumps(DESIGN_TOKENS["palettes"], indent=2).replace("</", "<\\/")
 
-        font_family_js = json.dumps(DESIGN_TOKENS["text"]["font_family"])
-        canvas_bg_js = json.dumps(DESIGN_TOKENS["surface"]["canvas"])
-        panel_bg_js = json.dumps(DESIGN_TOKENS["surface"]["panel"])
-        border_subtle_js = json.dumps(DESIGN_TOKENS["border"]["subtle"])
-        text_primary_js = json.dumps(DESIGN_TOKENS["text"]["primary"])
-        text_secondary_js = json.dumps(DESIGN_TOKENS["text"]["secondary"])
+        font_family_js = json.dumps(DESIGN_TOKENS["text"]["font_family"]).replace("</", "<\\/")
+        canvas_bg_js = json.dumps(DESIGN_TOKENS["surface"]["canvas"]).replace("</", "<\\/")
+        panel_bg_js = json.dumps(DESIGN_TOKENS["surface"]["panel"]).replace("</", "<\\/")
+        border_subtle_js = json.dumps(DESIGN_TOKENS["border"]["subtle"]).replace("</", "<\\/")
+        text_primary_js = json.dumps(DESIGN_TOKENS["text"]["primary"]).replace("</", "<\\/")
+        text_secondary_js = json.dumps(DESIGN_TOKENS["text"]["secondary"]).replace("</", "<\\/")
 
         return f"""<!DOCTYPE html>
 <html lang="en">
@@ -189,6 +190,19 @@ class GraphExporter:
     }}
     .rel-item {{ word-break: break-word; line-height: 1.3; }}
     .rel-tag {{ color: #a1a1aa; font-weight: 500; }}
+    #empty-state-hud {{
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      z-index: 15; display: none; flex-direction: column; align-items: center;
+      gap: 8px; padding: 18px 22px; max-width: 420px; text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }}
+    .empty-state-title {{
+      font-size: 0.88rem; font-weight: 600; color: {DESIGN_TOKENS["text"]["primary"]};
+      display: flex; align-items: center; gap: 8px;
+    }}
+    .empty-state-desc {{
+      font-size: 0.78rem; line-height: 1.5; color: {DESIGN_TOKENS["text"]["secondary"]};
+    }}
     #graph-viewport {{ position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }}
   </style>
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
@@ -221,9 +235,24 @@ class GraphExporter:
         <span>⊙</span> Fit
       </button>
     </div>
+    <div class="matte-panel control-item" style="padding: 0 4px;">
+      <button id="btn-refresh" class="action-btn" title="Refresh Knowledge Graph">
+        <span>↻</span> Refresh
+      </button>
+    </div>
   </div>
 
   <div id="legend-bar" class="matte-panel"></div>
+
+  <div id="empty-state-hud" class="matte-panel" role="status">
+    <div class="empty-state-title">
+      <span class="legend-indicator" style="background-color: #818cf8;"></span>
+      <span>No Entities Visualized</span>
+    </div>
+    <div class="empty-state-desc">
+      Knowledge graph is empty — index a Resource or sync a connector to visualize entities.
+    </div>
+  </div>
 
   <div id="node-card" class="matte-panel">
     <div class="card-header">
@@ -258,6 +287,8 @@ class GraphExporter:
     const nodeCard = document.getElementById('node-card');
     const nodeCountLabel = document.getElementById('node-count-label');
     const btnRecenter = document.getElementById('btn-recenter');
+    const btnRefresh = document.getElementById('btn-refresh');
+    const emptyStateHud = document.getElementById('empty-state-hud');
 
     let currentPaletteKey = 'zinc';
     let matchedNodeIds = new Set();
@@ -266,6 +297,11 @@ class GraphExporter:
 
     if (nodeCountLabel) {{
       nodeCountLabel.textContent = '(' + gData.nodes.length + ' nodes, ' + gData.links.length + ' relations)';
+    }}
+
+    if (gData.nodes.length === 0) {{
+      if (emptyStateHud) emptyStateHud.style.display = 'flex';
+      if (legendBar) legendBar.style.display = 'none';
     }}
 
     // Deterministic hue generator for unknown dynamic types
@@ -595,10 +631,15 @@ class GraphExporter:
       }}
     }});
 
-    // Event Listener 3: Recenter Button
+    // Event Listener 3: Recenter & Refresh Buttons
     if (btnRecenter) {{
       btnRecenter.addEventListener('click', () => {{
         Graph.zoomToFit(800, 35);
+      }});
+    }}
+    if (btnRefresh) {{
+      btnRefresh.addEventListener('click', () => {{
+        window.location.reload();
       }});
     }}
 

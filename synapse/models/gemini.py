@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -80,12 +79,13 @@ class GeminiModel(BaseModelProvider):
         if sys_inst:
             payload["systemInstruction"] = {"parts": [{"text": sys_inst}]}
 
-        url = f"{self.base_url}/{self.model_name}:streamGenerateContent?key={self.api_key}&alt=sse"
+        url = f"{self.base_url}/{self.model_name}:streamGenerateContent?alt=sse"
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
 
         for attempt in range(4):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    async with client.stream("POST", url, json=payload) as stream:
+                    async with client.stream("POST", url, headers=headers, json=payload) as stream:
                         if stream.status_code in (400, 401, 403):
                             yield "Gemini authentication failed: Please verify your Google Gemini API key."
                             return
@@ -151,12 +151,13 @@ class GeminiModel(BaseModelProvider):
             "generationConfig": {"temperature": temp},
         }
 
-        url = f"{self.base_url}/{self.model_name}:generateContent?key={self.api_key}"
+        url = f"{self.base_url}/{self.model_name}:generateContent"
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
 
         for attempt in range(4):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    res = await client.post(url, json=payload)
+                    res = await client.post(url, headers=headers, json=payload)
                     if res.status_code in (503, 429) and attempt < 3:
                         await asyncio.sleep(1.0 * (attempt + 1))
                         continue
@@ -181,63 +182,9 @@ class GeminiModel(BaseModelProvider):
         if not clean_text:
             return []
 
-        prompt = (
-            "You are an information extraction system. Extract key relational triples from the text.\n"
-            "Valid types: Person, Email, Project, Tool, Topic, Default.\n"
-            "Return ONLY a valid JSON list of objects without explanations or markdown backticks.\n\n"
-            "Example format:\n"
-            '[{"source": "Sarah", "source_type": "Person", "relation": "DISCUSSES", "target": "Synapse", "target_type": "Project"}]\n\n'
-            f"TEXT:\n{clean_text}\n\n"
-            "JSON:"
-        )
-
-        try:
-            raw_text = await self.generate(prompt, temperature=0.0)
-            cleaned = re.sub(
-                r"^```(?:json)?\s*|\s*```$",
-                "",
-                raw_text,
-                flags=re.MULTILINE,
-            ).strip()
-            match = re.search(r"\[.*\]", cleaned, re.DOTALL)
-            if match:
-                cleaned = match.group(0)
-            parsed = json.loads(cleaned)
-
-            if isinstance(parsed, list):
-                valid_triples: list[dict[str, str]] = []
-                for item in parsed:
-                    if (
-                        isinstance(item, dict)
-                        and "source" in item
-                        and "relation" in item
-                        and "target" in item
-                    ):
-                        valid_triples.append({
-                            "source": str(item["source"]).strip(),
-                            "relation": (
-                                str(item["relation"])
-                                .strip()
-                                .upper()
-                                .replace(" ", "_")
-                            ),
-                            "target": str(item["target"]).strip(),
-                            "source_type": (
-                                str(item.get("source_type", "Default"))
-                                .strip()
-                                .title()
-                            ),
-                            "target_type": (
-                                str(item.get("target_type", "Default"))
-                                .strip()
-                                .title()
-                            ),
-                        })
-                return valid_triples
-        except Exception:
-            return []
-
-        return []
+        prompt = self._build_triple_extraction_prompt(clean_text)
+        raw_text = await self.generate(prompt, temperature=0.0)
+        return self._parse_triples_response(raw_text)
 
     async def decide_tool_calls(
         self,
@@ -245,92 +192,58 @@ class GeminiModel(BaseModelProvider):
         candidate_tools: list[dict[str, Any]],
         fallback_calls: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Decides multi-tool routing using Gemini reasoning."""
+        """Decides multi-tool routing via native Gemini function calling with JSON-prompt fallback."""
         text = (user_message or "").strip()
         if not text or not candidate_tools:
             return []
 
-        catalog_lines = []
-        valid_keys: dict[tuple[str, str], dict[str, Any]] = {}
-        for idx, t in enumerate(candidate_tools, start=1):
-            srv = str(t.get("server", "")).strip()
-            name = str(t.get("name", "")).strip()
-            desc = str(t.get("description", "")).strip()
-            schema = json.dumps(t.get("inputSchema", {}).get("properties", {}))
-            catalog_lines.append(
-                f'{idx}. server="{srv}", tool="{name}" — {desc}\n   arguments schema: {schema}'
-            )
-            valid_keys[(srv, name)] = t
-            valid_keys[("", name)] = t
-            valid_keys[(srv.lower(), name.lower())] = t
-            valid_keys[("", name.lower())] = t
-            valid_keys[(srv.lower(), f"{srv.lower()}_{name.lower()}")] = t
+        tool_prompt, valid_keys = self._build_tool_catalog_and_prompt(text, candidate_tools)
+        gemini_tools = self._format_gemini_tools(candidate_tools)
 
-        catalog_text = "\n".join(catalog_lines)
-        tool_prompt = (
-            "You are a multi-tool router for a personal AI assistant.\n"
-            "Available Tools:\n"
-            f"{catalog_text}\n\n"
-            "Decide which tool(s) must be called to answer the user's message.\n"
-            "- Only call a tool if the user's message actually requires fetching data from that service.\n"
-            "- For Gmail unread queries, include 'is:unread' in the Gmail query (e.g. 'label:INBOX is:unread').\n"
-            "Return ONLY valid JSON without markdown backticks in this exact format:\n"
-            '{"tool_calls": [{"server": "gmail", "tool": "search_emails", "arguments": {"query": "label:INBOX is:unread", "max_results": 5}}]}\n'
-            "or if no tool is needed:\n"
-            '{"tool_calls": []}\n\n'
-            f"USER MESSAGE: {text}\n"
-            "JSON:"
-        )
+        # 1. Primary path: Native Gemini functionCalling via :generateContent
+        if gemini_tools:
+            url = f"{self.base_url}/{self.model_name}:generateContent"
+            headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+            payload: dict[str, Any] = {
+                "contents": [{"role": "user", "parts": [{"text": text}]}],
+                "tools": gemini_tools,
+                "generationConfig": {"temperature": 0.0},
+            }
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    res = await client.post(url, headers=headers, json=payload)
+                    if res.status_code == 200:
+                        data = res.json()
+                        candidates = data.get("candidates") or []
+                        if candidates and isinstance(candidates[0], dict):
+                            parts = candidates[0].get("content", {}).get("parts") or []
+                            fc_pairs: list[tuple[str, Any]] = []
+                            has_fc = False
+                            for part in parts:
+                                if isinstance(part, dict) and isinstance(
+                                    part.get("functionCall"), dict
+                                ):
+                                    has_fc = True
+                                    fc = part["functionCall"]
+                                    fc_pairs.append((fc.get("name", ""), fc.get("args")))
+                            if has_fc:
+                                validated = self._validate_native_tool_calls(
+                                    fc_pairs, valid_keys
+                                )
+                                if validated:
+                                    return validated
+                            elif parts:
+                                text_body = "".join(
+                                    p.get("text", "") for p in parts if isinstance(p, dict)
+                                ).strip()
+                                if '"tool_calls"' in text_body:
+                                    return self._parse_tool_calls_response(
+                                        text_body, valid_keys, fallback_calls
+                                    )
+                                return []
+            except Exception:
+                pass  # nosec B110
 
-        try:
-            raw_text = await self.generate(tool_prompt, temperature=0.0)
-            if not raw_text or raw_text.startswith("[Error from Gemini:"):
-                return []
-
-            cleaned = re.sub(
-                r"^```(?:json)?\s*|\s*```$",
-                "",
-                raw_text,
-                flags=re.MULTILINE,
-            ).strip()
-            match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-            if match:
-                cleaned = match.group(0)
-            parsed = json.loads(cleaned)
-
-            if isinstance(parsed, dict):
-                if parsed.get("call_tool") is False:
-                    return []
-                raw_calls = parsed.get("tool_calls")
-                if isinstance(raw_calls, list):
-                    if len(raw_calls) == 0:
-                        return []
-                    validated: list[dict[str, Any]] = []
-                    for item in raw_calls:
-                        if not isinstance(item, dict):
-                            continue
-                        srv = str(item.get("server") or "").strip()
-                        tl = str(item.get("tool") or item.get("name") or "").strip()
-                        spec = (
-                            valid_keys.get((srv, tl))
-                            or valid_keys.get(("", tl))
-                            or valid_keys.get((srv.lower(), tl.lower()))
-                            or valid_keys.get(("", tl.lower()))
-                        )
-                        if not spec:
-                            continue
-                        resolved_srv = str(spec.get("server") or srv)
-                        resolved_tl = str(spec.get("name") or tl)
-                        args = item.get("arguments")
-                        if not isinstance(args, dict):
-                            args = {}
-                        validated.append({
-                            "server": resolved_srv,
-                            "tool": resolved_tl,
-                            "arguments": args,
-                        })
-                    return validated
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError, httpx.HTTPError):
-            pass
-
-        return list(fallback_calls or [])
+        # 2. Fallback: Structured JSON prompt via generate()
+        raw_text = await self.generate(tool_prompt, temperature=0.0)
+        return self._parse_tool_calls_response(raw_text, valid_keys, fallback_calls)

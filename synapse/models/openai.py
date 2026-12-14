@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -148,63 +147,9 @@ class OpenAIModel(BaseModelProvider):
         if not clean_text:
             return []
 
-        prompt = (
-            "You are an information extraction system. Extract key relational triples from the text.\n"
-            "Valid types: Person, Email, Project, Tool, Topic, Default.\n"
-            "Return ONLY a valid JSON list of objects without explanations or markdown backticks.\n\n"
-            "Example format:\n"
-            '[{"source": "Sarah", "source_type": "Person", "relation": "DISCUSSES", "target": "Synapse", "target_type": "Project"}]\n\n'
-            f"TEXT:\n{clean_text}\n\n"
-            "JSON:"
-        )
-
-        try:
-            raw_text = await self.generate(prompt, temperature=0.0)
-            cleaned = re.sub(
-                r"^```(?:json)?\s*|\s*```$",
-                "",
-                raw_text,
-                flags=re.MULTILINE,
-            ).strip()
-            match = re.search(r"\[.*\]", cleaned, re.DOTALL)
-            if match:
-                cleaned = match.group(0)
-            parsed = json.loads(cleaned)
-
-            if isinstance(parsed, list):
-                valid_triples: list[dict[str, str]] = []
-                for item in parsed:
-                    if (
-                        isinstance(item, dict)
-                        and "source" in item
-                        and "relation" in item
-                        and "target" in item
-                    ):
-                        valid_triples.append({
-                            "source": str(item["source"]).strip(),
-                            "relation": (
-                                str(item["relation"])
-                                .strip()
-                                .upper()
-                                .replace(" ", "_")
-                            ),
-                            "target": str(item["target"]).strip(),
-                            "source_type": (
-                                str(item.get("source_type", "Default"))
-                                .strip()
-                                .title()
-                            ),
-                            "target_type": (
-                                str(item.get("target_type", "Default"))
-                                .strip()
-                                .title()
-                            ),
-                        })
-                return valid_triples
-        except Exception:
-            return []
-
-        return []
+        prompt = self._build_triple_extraction_prompt(clean_text)
+        raw_text = await self.generate(prompt, temperature=0.0)
+        return self._parse_triples_response(raw_text)
 
     async def decide_tool_calls(
         self,
@@ -212,86 +157,68 @@ class OpenAIModel(BaseModelProvider):
         candidate_tools: list[dict[str, Any]],
         fallback_calls: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Decides tool calls using OpenAI JSON reasoning."""
+        """Decides tool calls via native OpenAI function calling with JSON-prompt fallback."""
         text = (user_message or "").strip()
         if not text or not candidate_tools:
             return []
 
-        catalog_lines = []
-        valid_keys: dict[tuple[str, str], dict[str, Any]] = {}
-        for idx, t in enumerate(candidate_tools, start=1):
-            srv = str(t.get("server", "")).strip()
-            name = str(t.get("name", "")).strip()
-            desc = str(t.get("description", "")).strip()
-            schema = json.dumps(t.get("inputSchema", {}).get("properties", {}))
-            catalog_lines.append(
-                f'{idx}. server="{srv}", tool="{name}" — {desc}\n   arguments schema: {schema}'
-            )
-            valid_keys[(srv, name)] = t
-            valid_keys[("", name)] = t
-            valid_keys[(srv.lower(), name.lower())] = t
-            valid_keys[("", name.lower())] = t
-            valid_keys[(srv.lower(), f"{srv.lower()}_{name.lower()}")] = t
+        tool_prompt, valid_keys = self._build_tool_catalog_and_prompt(text, candidate_tools)
+        formatted_tools = self._format_openai_tools(candidate_tools)
 
-        catalog_text = "\n".join(catalog_lines)
-        tool_prompt = (
-            "You are a multi-tool router for a personal AI assistant.\n"
-            "Available Tools:\n"
-            f"{catalog_text}\n\n"
-            "Decide which tool(s) must be called to answer the user's message.\n"
-            "- Only call a tool if the user's message actually requires fetching data from that service.\n"
-            "- For Gmail unread queries, include 'is:unread' in the Gmail query (e.g. 'label:INBOX is:unread').\n"
-            "Return ONLY valid JSON without markdown backticks in this exact format:\n"
-            '{"tool_calls": [{"server": "gmail", "tool": "search_emails", "arguments": {"query": "label:INBOX is:unread", "max_results": 5}}]}\n'
-            "or if no tool is needed:\n"
-            '{"tool_calls": []}\n\n'
-            f"USER MESSAGE: {text}\n"
-            "JSON:"
-        )
+        # 1. Primary path: Native OpenAI function calling via /chat/completions
+        if formatted_tools:
+            try:
+                payload: dict[str, Any] = {
+                    "model": self.model_name,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a multi-tool router. Call the appropriate tool(s) only when "
+                                "external data is required to answer the user's message."
+                            ),
+                        },
+                        {"role": "user", "content": text},
+                    ],
+                    "tools": formatted_tools,
+                    "tool_choice": "auto",
+                    "temperature": 0.0,
+                    "stream": False,
+                }
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    res = await client.post(
+                        f"{self.base_url}/chat/completions",
+                        headers=self._get_headers(),
+                        json=payload,
+                    )
+                    if res.status_code == 200:
+                        data = res.json()
+                        choices = data.get("choices") or []
+                        if choices and isinstance(choices[0], dict):
+                            msg = choices[0].get("message") or {}
+                            native_calls = msg.get("tool_calls")
+                            if isinstance(native_calls, list) and len(native_calls) > 0:
+                                pairs = [
+                                    (
+                                        (call.get("function") or {}).get("name", ""),
+                                        (call.get("function") or {}).get("arguments"),
+                                    )
+                                    for call in native_calls
+                                    if isinstance(call, dict)
+                                ]
+                                validated = self._validate_native_tool_calls(pairs, valid_keys)
+                                if validated:
+                                    return validated
+                            elif not native_calls:
+                                content_text = str(msg.get("content") or "").strip()
+                                if '"tool_calls"' in content_text:
+                                    return self._parse_tool_calls_response(
+                                        content_text, valid_keys, fallback_calls
+                                    )
+                                return []
+            except Exception:
+                pass  # nosec B110
 
-        try:
-            raw_text = await self.generate(tool_prompt, temperature=0.0)
-            cleaned = re.sub(
-                r"^```(?:json)?\s*|\s*```$",
-                "",
-                raw_text,
-                flags=re.MULTILINE,
-            ).strip()
-            match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-            if match:
-                cleaned = match.group(0)
-            parsed = json.loads(cleaned)
-
-            if isinstance(parsed, dict):
-                raw_calls = parsed.get("tool_calls")
-                if isinstance(raw_calls, list):
-                    validated: list[dict[str, Any]] = []
-                    for item in raw_calls:
-                        if not isinstance(item, dict):
-                            continue
-                        srv = str(item.get("server") or "").strip()
-                        tl = str(item.get("tool") or item.get("name") or "").strip()
-                        spec = (
-                            valid_keys.get((srv, tl))
-                            or valid_keys.get(("", tl))
-                            or valid_keys.get((srv.lower(), tl.lower()))
-                            or valid_keys.get(("", tl.lower()))
-                        )
-                        if not spec:
-                            continue
-                        resolved_srv = str(spec.get("server") or srv)
-                        resolved_tl = str(spec.get("name") or tl)
-                        args = item.get("arguments")
-                        if not isinstance(args, dict):
-                            args = {}
-                        validated.append({
-                            "server": resolved_srv,
-                            "tool": resolved_tl,
-                            "arguments": args,
-                        })
-                    if validated:
-                        return validated
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError, httpx.HTTPError):
-            pass
-
-        return list(fallback_calls or [])
+        # 2. Fallback: Structured JSON prompt via generate()
+        raw_text = await self.generate(tool_prompt, temperature=0.0)
+        return self._parse_tool_calls_response(raw_text, valid_keys, fallback_calls)

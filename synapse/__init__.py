@@ -33,7 +33,7 @@ from synapse import telemetry
 from synapse import telemetry as mlflow
 from synapse.app import BaseApp, SynapseApp
 
-__version__ = "0.2.6"
+__version__ = "0.2.7"
 
 __all__ = [
     "BaseApp",

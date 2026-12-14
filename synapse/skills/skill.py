@@ -139,7 +139,16 @@ class Skill:
                     for line in raw_yaml.splitlines():
                         if ":" in line:
                             k, v = line.split(":", 1)
-                            frontmatter[k.strip()] = v.strip().strip("\"'")
+                            val_str = v.strip()
+                            if val_str.startswith("[") and val_str.endswith("]"):
+                                inner = val_str[1:-1].strip()
+                                frontmatter[k.strip()] = (
+                                    [item.strip().strip("\"'") for item in inner.split(",") if item.strip()]
+                                    if inner
+                                    else []
+                                )
+                            else:
+                                frontmatter[k.strip()] = val_str.strip("\"'")
 
         # Infer name if not specified
         resolved_name = (
@@ -172,7 +181,10 @@ class Skill:
                     resolved_desc = para_clean[:200]
                     break
 
-        resolved_tags = list(tags or frontmatter.get("tags") or [])
+        raw_tags = tags if tags is not None else frontmatter.get("tags")
+        if isinstance(raw_tags, str):
+            raw_tags = [t.strip().strip("\"'") for t in raw_tags.strip("[]").split(",") if t.strip()]
+        resolved_tags = list(raw_tags or [])
         merged_meta = {**frontmatter, **extra_metadata}
 
         return cls(

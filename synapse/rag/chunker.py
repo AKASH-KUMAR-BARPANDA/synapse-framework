@@ -55,7 +55,7 @@ class DocumentChunker:
         base_meta["source"] = source
         doc_id = (
             parent_id
-            or hashlib.sha256(clean_text[:128].encode("utf-8")).hexdigest()[:12]
+            or hashlib.sha256(clean_text.encode("utf-8")).hexdigest()[:12]
         )
 
         raw_chunks = self.splitter.split_text(clean_text)

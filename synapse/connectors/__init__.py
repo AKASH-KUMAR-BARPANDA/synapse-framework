@@ -2,6 +2,7 @@
 
 from synapse.connectors.base import BaseConnector
 from synapse.connectors.factory import makeconnectors
+from synapse.connectors.filesystem import FileSystemConnector, FilesystemConnector
 from synapse.connectors.gmail import GmailConnector, GmailConnectors
 from synapse.connectors.mcp_wrapper import MCPConnector
 from synapse.connectors.notion import (
@@ -13,9 +14,12 @@ from synapse.connectors.photos import (
     GooglePhotosConnector,
     GooglePhotosConnectors,
 )
+from synapse.connectors.web_fetch import WebFetchConnector
 
 __all__ = [
     "BaseConnector",
+    "FileSystemConnector",
+    "FilesystemConnector",
     "GmailConnector",
     "GmailConnectors",
     "GooglePhotosConnector",
@@ -24,5 +28,6 @@ __all__ = [
     "NotionConnector",
     "NotionConnectors",
     "NotionsConnector",
+    "WebFetchConnector",
     "makeconnectors",
 ]

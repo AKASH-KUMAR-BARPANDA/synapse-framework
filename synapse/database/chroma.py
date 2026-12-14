@@ -87,12 +87,39 @@ class ChromaDB(BaseVectorDB):
         if not documents:
             return []
 
-        ids: list[str] | None = None
         has_chunk_ids = all("chunk_id" in doc.metadata for doc in documents)
         if has_chunk_ids:
-            ids = [str(doc.metadata["chunk_id"]) for doc in documents]
+            # Deduplicate by chunk_id (last write wins) so Chroma does not raise DuplicateIDError
+            deduped: dict[str, tuple[Document, list[float] | None]] = {}
+            for idx, doc in enumerate(documents):
+                cid = str(doc.metadata["chunk_id"])
+                emb = embeddings[idx] if embeddings and idx < len(embeddings) else None
+                deduped[cid] = (doc, emb)
+            ids: list[str] | None = list(deduped.keys())
+            docs_to_insert = [pair[0] for pair in deduped.values()]
+            vecs_to_insert = (
+                [pair[1] for pair in deduped.values()]
+                if embeddings is not None and all(p[1] is not None for p in deduped.values())
+                else None
+            )
+        else:
+            ids = None
+            docs_to_insert = documents
+            vecs_to_insert = embeddings
 
-        return self.store.add_documents(documents=documents, ids=ids)
+        if vecs_to_insert is not None and hasattr(self.store, "_collection"):
+            import uuid
+
+            upsert_ids = ids or [str(uuid.uuid4()) for _ in docs_to_insert]
+            self.store._collection.upsert(
+                ids=upsert_ids,
+                embeddings=vecs_to_insert,
+                documents=[d.page_content for d in docs_to_insert],
+                metadatas=[d.metadata or None for d in docs_to_insert],
+            )
+            return upsert_ids
+
+        return self.store.add_documents(documents=docs_to_insert, ids=ids)
 
     def similarity_search(
         self,
