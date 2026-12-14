@@ -956,6 +956,10 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
       gap: 12px;
       margin-bottom: 22px;
     }
+    .grid-cards > .panel-card {
+      display: flex;
+      flex-direction: column;
+    }
 
     .connector-tools {
       display: flex;
@@ -994,7 +998,7 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
       gap: 10px;
       padding-top: 10px;
       border-top: 1px solid var(--border-subtle);
-      margin-top: 10px;
+      margin-top: auto;
     }
 
     .section-heading {

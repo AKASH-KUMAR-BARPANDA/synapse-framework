@@ -1,116 +1,113 @@
 <p align="center">
-  <img src="assets/logo.png" width="140" height="140" alt="Synapse Logo" style="border-radius: 28px; box-shadow: 0 16px 40px rgba(0,0,0,0.45);"/>
+  <img src="assets/logo.png" width="132" height="132" alt="Synapse Logo" style="border-radius: 26px; box-shadow: 0 16px 40px rgba(0,0,0,0.45);"/>
 </p>
 
 <h1 align="center">Synapse</h1>
 
 <p align="center">
-  <b>Unified Framework for Model Context Protocol (MCP) Orchestration, Dual-Channel Hybrid RAG, and Autonomous AI Applications</b>
+  <b>Modular Python Framework for Multi-MCP Tool Orchestration, Hybrid Vector + Knowledge Graph RAG, and Production AI Applications</b>
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/v/synapse-framework.svg?color=4F46E5&label=PyPI%20Version" alt="PyPI version"/></a>
+  <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/v/synapse-framework.svg?color=3B82F6&label=PyPI%20v0.2.7" alt="PyPI version"/></a>
   <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/pyversions/synapse-framework.svg?color=0EA5E9" alt="Python Versions"/></a>
   <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-gray.svg" alt="License: MIT"/></a>
-  <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/actions"><img src="https://img.shields.io/badge/Tests-31%20Passed-10B981.svg" alt="Tests"/></a>
-  <a href="https://github.com/PyCQA/bandit"><img src="https://img.shields.io/badge/Security-Bandit%20Audit%20Passed-10B981.svg" alt="Bandit Security"/></a>
+  <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/actions"><img src="https://img.shields.io/badge/Tests-83%20Passed-10B981.svg" alt="Tests: 83 Passed"/></a>
+  <a href="https://github.com/PyCQA/bandit"><img src="https://img.shields.io/badge/Security-Bandit%20Clean-10B981.svg" alt="Bandit Security"/></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/badge/Linter-Ruff%20Clean-06B6D4.svg" alt="Ruff Clean"/></a>
 </p>
 
 <p align="center">
-  <a href="#quickstart">Quickstart</a> &bull;
-  <a href="#use-cases">Use Cases</a> &bull;
+  <a href="#whats-new">What's New in 0.2.7</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
-  <a href="#hybrid-rag">Hybrid RAG</a> &bull;
-  <a href="#mcp-orchestration">MCP Orchestration</a> &bull;
-  <a href="#models">Inference Engines</a> &bull;
-  <a href="#storage">Pluggable Storage</a> &bull;
-  <a href="#skills">Agent Skills</a> &bull;
-  <a href="#telemetry">MLflow Telemetry</a> &bull;
-  <a href="#inspector">Developer UI</a> &bull;
-  <a href="#endpoints">API Specs</a> &bull;
-  <a href="#benchmarks">Benchmarks</a>
+  <a href="#installation">Installation</a> &bull;
+  <a href="#examples">Examples</a> &bull;
+  <a href="#inspector-ui">Developer Workbench UI</a> &bull;
+  <a href="#cli">CLI</a> &bull;
+  <a href="#api-reference">API Reference</a> &bull;
+  <a href="#verification">QA</a>
 </p>
 
 ---
 
-## ✦ Overview
+## Overview
 
-**Synapse** is an open-source Python framework engineered for building reliable, production-grade AI assistants, autonomous multi-tool agents, and enterprise backend services.
+**Synapse** is an open-source Python framework for shipping AI applications that combine **multi-step Model Context Protocol (MCP) tool calling**, **Dual-Channel Hybrid RAG (BM25 + dense vector similarity + multi-hop Knowledge Graphs)**, **SQLite conversation memory**, and a built-in **Developer Workbench UI** (`/inspector`).
 
-Modern AI systems face two core engineering challenges:
-1. **Context Grounding**: Pure vector search matches semantic similarity within isolated text chunks, but fails to traverse multi-hop relationships between entities (for example, *which services depend on a database managed by a specific engineering squad*). Synapse solves this by coupling **dense vector search** with **directed relational knowledge graphs** into a unified **Dual-Channel Hybrid RAG** engine.
-2. **Tool Execution & Interoperability**: AI frameworks often require brittle parsing glue code, non-standardized schemas, and custom network protocols. Synapse standardizes on Anthropic's **Model Context Protocol (MCP)**, allowing Python functions and external servers to be automatically schema-validated, dynamically discovered, and executed by both backend services and desktop IDEs like Claude Desktop and Cursor.
+It gives you one cohesive runtime whether you are serving an interactive FastAPI/SSE backend, wiring external MCP servers into your agent, exposing Python tools to Claude Desktop / Cursor, or running offline local inference with Ollama alongside ChromaDB and NetworkX.
 
-Synapse integrates inference across self-hosted open-weights models (**Ollama**) and frontier cloud APIs (**Google Gemini**, **OpenAI**), pairing runtime execution with a built-in **Developer Web Inspector** and **3D WebGL Knowledge Graph Visualizer**.
+---
+
+<a id="whats-new"></a>
+## What's New in `v0.2.7`
+
+- **Redesigned Developer Workbench UI (`/inspector`)**: Overhauled into a dark-graphite 3-column IDE workbench with a `Sessions` & `Pipeline` left rail, live streaming Markdown + inline tool cards in the center, an `Execution Trace` right drawer (`Runtime`, `Tool Calls`, `Retrieved Chunks`, `Entities`, `Graph Triples`), `⌘K` composer focus, `X-API-Key` bar, and 4 navigation tabs (`Chat Playground`, `Connectors & Sync`, `Skills & Resources`, `3D Knowledge Graph`).
+- **Built-in Safe Connectors**: Added `FilesystemConnector` (canonical path-jailed `list_files`, `read_file`, `search_files`) and `WebFetchConnector` (SSRF-guarded public HTTP/HTTPS HTML-to-text extraction via `fetch_url`).
+- **Hardened `MCPConnector` & `MCPExporter`**: Persistent per-event-loop `AsyncExitStack` sessions across `stdio`, `sse`, and `streamable-http`; checks upstream `isError` flags so tool errors are never indexed into RAG; automatic tool-name deduplication across colliding servers; and async offloading (`asyncio.to_thread`) on retrieval tools.
+- **Hybrid BM25 + Dense Vector + Multi-Hop Graph RAG**: Reciprocal Rank Fusion (`RRF`) combining lexical BM25 scores over identifiers with dense vector similarity, paired with `max_hops` breadth-first graph traversal and incremental SHA-256 `Resource` ingestion for Markdown, JSON, CSV, and PDFs.
+- **Agent Loop, Persistence & Security**: Multi-step tool deduplication (`max_tool_steps`), SQLite-backed session history (`/sessions`), `X-API-Key` & `Bearer` endpoint protection, CORS configuration, Gemini `x-goog-api-key` header auth, OpenAI/Gemini JSON fallback tool-call parsing, and CLI `--host`/`--port` forwarding for MCP HTTP transports.
 
 ---
 
 <a id="architecture"></a>
-## ✦ Architecture & Request Lifecycle
+## Architecture
 
 ```mermaid
-flowchart TD
-    subgraph Clients ["Clients & External Hosts"]
-        Web["Web Inspector Dashboard (/inspector)"]
-        IDE["Cursor / Claude Desktop (Stdio MCP)"]
-        API["REST & SSE Clients (POST /chat)"]
+flowchart TB
+    subgraph Clients ["Clients & Agent Hosts"]
+        UI["Developer Workbench UI (/inspector)"]
+        SSE["REST / SSE Clients (POST /chat)"]
+        IDE["Claude Desktop / Cursor (MCP stdio | sse | streamable-http)"]
     end
 
-    subgraph SynapseApp ["Synapse Core (BaseApp)"]
-        Lifespan["FastAPI Lifespan Router"]
-        Tracer["Real-Time Execution Tracer"]
-        
-        subgraph Pipeline ["Reasoning & Orchestration Engine"]
-            Dispatcher["Deterministic Tool & Skill Dispatcher"]
-            RAG["Dual-Channel Hybrid RAG Engine"]
-        end
+    subgraph Core ["Synapse Core (BaseApp / FastAPI)"]
+        Auth["Auth & Session Middleware (X-API-Key + SQLite /sessions)"]
+        Loop["Multi-Step Agent Loop (Tool Routing, Dedup, SSE Stream)"]
+        Sync["Background Sync & Incremental Resource Indexing"]
+        Telemetry["MLflow Experiment & Latency Tracker"]
     end
 
-    subgraph Inference ["Pluggable Inference Engines"]
-        OLL["Ollama (Qwen 2.5, Llama 3, Mistral)"]
-        GEM["Google Gemini 1.5 / 2.0"]
-        OAI["OpenAI (GPT-4o, mini) / vLLM"]
+    subgraph RAG ["Dual-Channel Hybrid RAG Engine"]
+        Vec["Vector Channel (Dense Cosine + Lexical BM25 RRF)"]
+        KG["Knowledge Graph Channel (Multi-Hop BFS + Entity Extraction)"]
+        Emb["Lazy FastEmbed ONNX / Custom Embeddings"]
     end
 
-    subgraph DualRAG ["Dual-Channel Retrieval Storage"]
-        VectorDB[("Vector Storage: ChromaDB / Qdrant / In-Memory")]
-        GraphDB[("Knowledge Graph: NetworkX / Neo4j")]
-        ONNX["FastEmbed ONNX Runtime (BGE / MiniLM)"]
+    subgraph Providers ["Pluggable Models"]
+        OLL["Ollama (Local / Open-Weights)"]
+        GEM["Google Gemini (x-goog-api-key + Native Tools)"]
+        OAI["OpenAI / Compatible APIs (vLLM, Groq, Together)"]
     end
 
-    subgraph Tooling ["Multi-MCP Tool Ecosystem"]
-        CustomTools["Dynamic Python Tools (makeconnectors)"]
-        OAuthTools["Productivity Connectors (Gmail, Notion, Photos)"]
-        StdioMCP["External FastMCP / Subprocess Servers"]
+    subgraph Tools ["MCP & Connector Ecosystem"]
+        Custom["makeconnectors() (Typed Functions + Schema Gen)"]
+        BuiltIn["FilesystemConnector & WebFetchConnector"]
+        ExtMCP["MCPConnector (stdio | sse | streamable-http)"]
+        OAuth["OAuth Connectors (Gmail, Notion, Google Photos)"]
     end
 
-    Web --> Lifespan
-    API --> Lifespan
-    IDE -.->|stdio / SSE| CustomTools
-
-    Lifespan --> Tracer
-    Lifespan --> Dispatcher
-    Dispatcher <--> RAG
-    RAG <--> VectorDB
-    RAG <--> GraphDB
-    VectorDB --- ONNX
-    Dispatcher <--> Inference
-    Dispatcher <--> Tooling
+    UI --> Auth
+    SSE --> Auth
+    Auth --> Loop
+    IDE <-->|MCPExporter| Custom
+    Loop <--> Providers
+    Loop <--> RAG
+    Loop <--> Tools
+    Sync --> RAG
+    Vec --- Emb
+    Core --> Telemetry
 ```
 
 ---
 
 <a id="installation"></a>
-## ✦ Installation
-
-Install the core framework from PyPI:
+## Installation
 
 ```bash
 pip install synapse-framework
 ```
 
-Or using `uv`:
+Or with `uv`:
 
 ```bash
 uv add synapse-framework
@@ -119,22 +116,24 @@ uv add synapse-framework
 ### Optional Extras
 
 ```bash
-# MLflow experiment tracking and RAG evaluation metrics
+# MLflow run tracking & RAG evaluation
 pip install "synapse-framework[mlflow]"
 
-# Distributed Qdrant vector database connector
+# Qdrant vector database client
 pip install "synapse-framework[qdrant]"
 
-# Complete suite of database drivers, telemetry, and optional tools
+# All optional integrations
 pip install "synapse-framework[all]"
 ```
 
 ---
 
-<a id="quickstart"></a>
-## ✦ Quickstart (10 Lines)
+<a id="examples"></a>
+## Examples
 
-Spin up an operational AI assistant with typed tools and an interactive developer dashboard in ten lines of Python:
+### 1. 10-Line Assistant with Custom Python Tools
+
+Turn any typed Python function into a schema-validated MCP tool and launch the REST API + Web Inspector:
 
 ```python
 from synapse import BaseApp
@@ -142,495 +141,361 @@ from synapse.connectors import makeconnectors
 from synapse.models import ollama
 
 def get_market_quote(ticker: str) -> dict:
-    """Fetches real-time price, trading volume, and currency for a financial asset."""
+    """Fetches real-time price and trading volume for a stock ticker."""
     return {"ticker": ticker.upper(), "price": 182.45, "volume": "54.2M", "currency": "USD"}
 
-market_tools = makeconnectors(name="market_data", tools=get_market_quote)
-app = BaseApp(title="MarketAssistant", model=ollama("qwen2.5:0.5b"), connectors=[market_tools])
+market = makeconnectors(
+    name="market_data",
+    description="Real-time market quote tools",
+    tools=get_market_quote,
+)
+
+app = BaseApp(
+    name="MarketAssistant",
+    model=ollama(model="qwen2.5:0.5b"),
+    connectors=[market],
+)
 
 if __name__ == "__main__":
     app.run(port=8000)
 ```
 
-### Access Built-In Developer Interfaces
-
-- **Real-Time Web Inspector**: [http://127.0.0.1:8000/inspector](http://127.0.0.1:8000/inspector)
-- **Interactive 3D Knowledge Graph**: [http://127.0.0.1:8000/graph/export](http://127.0.0.1:8000/graph/export)
-- **Interactive OpenAPI Documentation**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-### Query via Server-Sent Events (SSE)
+Query the SSE chat stream directly:
 
 ```bash
 curl -N -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
-  -d '{"message": "What is the current market quote for AAPL?"}'
-```
-
-```text
-event: context
-data: {"chunks": [], "graph_triples": ["MARKET_DATA -> CONTAINS -> GET_MARKET_QUOTE"], "tool_called": "get_market_quote"}
-
-event: delta
-data: {"token": "AAPL is currently trading at $182.45 USD with a 24-hour volume of 54.2M."}
-
-event: done
-data: {}
+  -d '{"message": "What is the current quote for AAPL?", "session_id": "desk-1"}'
 ```
 
 ---
 
-<a id="use-cases"></a>
-## ✦ Production Use Cases
+### 2. Workspace File & Web Research Agent (Sessions + API Auth)
 
-### Use Case 1: Enterprise Infrastructure & Incident Response Assistant
-
-In production environments, Site Reliability Engineers (SREs) need to query running service metrics and cross-reference documentation, dependencies, and on-call schedules. Vector search alone cannot resolve dependency chains; Synapse traverses graph relations alongside operational runbooks.
+Combine the built-in path-sandboxed `FilesystemConnector` and SSRF-protected `WebFetchConnector` with SQLite conversation persistence and API-key protection:
 
 ```python
 from synapse import BaseApp
-from synapse.connectors import makeconnectors
+from synapse.connectors import FilesystemConnector, WebFetchConnector
 from synapse.database import chromadb
 from synapse.graph import networkx
-from synapse.models import ollama
-from synapse.resource import Resource
-from synapse.storage import vectorStorage
+from synapse.models import openai
 
-# 1. Ingest infrastructure documentation and post-mortems
-runbooks = Resource("sre_runbooks")
-runbooks.add("docs/runbooks/payment_service.md")
-runbooks.add("docs/runbooks/redis_cluster.md")
-
-# 2. Define operational telemetry tools
-def inspect_service_health(service_name: str) -> dict:
-    """Queries Prometheus metrics for error rates, latency percentiles, and pod status."""
-    return {
-        "service": service_name,
-        "status": "degraded",
-        "p99_latency_ms": 480.2,
-        "error_rate_pct": 3.8,
-        "active_pods": 8,
-    }
-
-def get_oncall_engineer(team: str) -> dict:
-    """Retrieves current primary on-call engineer and escalation contact."""
-    return {"team": team, "primary": "alex@enterprise.internal", "escalation": "sre-leads@enterprise.internal"}
-
-ops_connectors = makeconnectors(
-    name="infra_controller",
-    description="Live infrastructure telemetry and on-call routing",
-    tools=[inspect_service_health, get_oncall_engineer],
-)
-
-# 3. Configure storage backends and populate relational topology
-vector_store = vectorStorage(database=chromadb("data/chroma", embedding="bge-small"))
-graph_store = networkx("data/infra_graph.json")
-
-graph_store.add_relation("PaymentService", "DEPENDS_ON", "RedisCluster", source_type="Service", target_type="Service")
-graph_store.add_relation("PaymentService", "MAINTAINED_BY", "CheckoutTeam", source_type="Service", target_type="Team")
-graph_store.add_relation("RedisCluster", "HOSTED_ON", "K8s-East-Cluster", source_type="Service", target_type="Infrastructure")
-
-# 4. Initialize production assistant
 app = BaseApp(
-    title="SRE Incident Assistant",
-    model=ollama("qwen2.5:0.5b"),
-    connectors=[ops_connectors],
-    resource=runbooks,
-    vector_store=vector_store,
-    graph_store=graph_store,
+    name="ResearchWorkbench",
+    model=openai(api_key="sk-...", model="gpt-4o-mini"),
+    connectors=[
+        FilesystemConnector(root_dir="./workspace", allowed_extensions=[".md", ".py", ".json"]),
+        WebFetchConnector(timeout=15.0, max_chars=20000),
+    ],
+    vector_store=chromadb(path="./data/chroma", embedding="bge-small"),
+    graph_store=networkx("./data/graph.json"),
+    data_dir="./data",
+    session_memory=True,
+    max_tool_steps=4,
+    api_key="dev-secret-key",
+    cors_origins=["http://localhost:3000"],
 )
 
 if __name__ == "__main__":
-    app.run(port=8000)
+    app.run(host="127.0.0.1", port=8000)
 ```
-
-When an engineer asks: *"PaymentService latency is spiking. What does it depend on, and who do we page?"*
-1. Synapse extracts the entity `PaymentService`.
-2. The Graph channel traverses `PaymentService -> DEPENDS_ON -> RedisCluster` and `PaymentService -> MAINTAINED_BY -> CheckoutTeam`.
-3. The Vector channel retrieves relevant remediation steps from `payment_service.md`.
-4. The Dispatcher automatically executes `inspect_service_health("RedisCluster")` and `get_oncall_engineer("CheckoutTeam")`.
-5. The model streams a complete diagnosis and escalation plan.
 
 ---
 
-### Use Case 2: Standalone MCP Tool Server for Claude Desktop & Cursor
+### 3. Hybrid BM25 + Vector + Multi-Hop Knowledge Graph RAG
 
-When you want to expose custom tools, internal databases, or automation scripts directly to developer IDEs without running an HTTP web server or LLM backend, use `conn.run_mcp()`:
+Pair incremental `Resource` document loading (`.md`, `.txt`, `.csv`, `.json`, `.pdf`) with a directed property graph (`max_hops=2`) so queries resolve both unstructured documents and relational dependencies:
 
 ```python
-from synapse.connectors import makeconnectors
+from synapse import BaseApp
+from synapse.database import chromadb
+from synapse.graph import networkx
+from synapse.models import ollama
+from synapse.rag import HybridRAGEngine
+from synapse.resource import Resource
+from synapse.storage import vectorStorage
 
-def execute_safe_sql(query: str) -> dict:
-    """Executes read-only SQL queries against the analytical data warehouse."""
-    if any(keyword in query.upper() for keyword in ["DROP", "DELETE", "UPDATE", "INSERT", "ALTER"]):
-        return {"error": "Write operations are forbidden by security policy."}
-    return {
-        "status": "success",
-        "rows": [
-            {"region": "us-east-1", "dau": 1420500, "conversion_rate": 0.042},
-            {"region": "eu-central-1", "dau": 985200, "conversion_rate": 0.038},
-        ],
-    }
+# 1. Ingest Markdown / CSV / JSON documents incrementally (content-hash deduplicated)
+docs = Resource(name="infra_runbooks", strict=True)
+docs.add(["docs/payment_service.md", "docs/redis_cluster.md"])
 
-def calculate_mrr(active_subscriptions: int, arpu: float) -> dict:
-    """Calculates Monthly Recurring Revenue and projected annual run rate."""
-    mrr = round(active_subscriptions * arpu, 2)
-    return {"mrr_usd": mrr, "arr_usd": round(mrr * 12, 2)}
+# 2. Configure Vector + Graph backends
+vector_store = vectorStorage(database=chromadb(path="./data/chroma", embedding="minilm"))
+graph_store = networkx("./data/infra_graph.json")
 
-analytics_connector = makeconnectors(
-    name="enterprise_analytics",
-    description="Internal data warehouse inspection and revenue analytics",
-    tools=[execute_safe_sql, calculate_mrr],
+graph_store.add_relation("PaymentService", "DEPENDS_ON", "RedisCluster", source_type="Service", target_type="Cache")
+graph_store.add_relation("PaymentService", "OWNED_BY", "CheckoutTeam", source_type="Service", target_type="Team")
+graph_store.add_relation("RedisCluster", "RUNS_ON", "K8s-East", source_type="Cache", target_type="Cluster")
+
+# 3. Query Hybrid RAG directly (combines dense vector search + BM25 RRF + 2-hop graph facts)
+rag = HybridRAGEngine(vector_store=vector_store, graph_store=graph_store)
+context = rag.retrieve_context("Which cluster runs the cache that PaymentService depends on?", max_hops=2)
+print(context["entities_detected"])
+print(context["graph_triples"])
+
+# 4. Or mount directly on BaseApp
+app = BaseApp(
+    name="InfraCopilot",
+    model=ollama("qwen2.5:0.5b"),
+    resources=docs,
+    vector_store=vector_store,
+    graph_store=graph_store,
+    max_hops=2,
+)
+```
+
+---
+
+### 4. MCP Client + Exporting Tools to Claude Desktop & Cursor
+
+Consume external MCP servers via `MCPConnector` (`stdio`, `sse`, or `streamable-http`), OR export Synapse tools as an MCP server:
+
+```python
+from synapse import BaseApp
+from synapse.connectors import MCPConnector, makeconnectors
+from synapse.export import MCPExporter
+from synapse.models import gemini
+
+# Consume an external MCP server over stdio alongside custom Python tools
+git_mcp = MCPConnector(
+    name="git_tools",
+    command="uvx",
+    args=["mcp-server-git", "--repository", "."],
+)
+
+def calculate_mrr(active_users: int, arpu: float) -> dict:
+    """Computes Monthly Recurring Revenue (MRR) and Annual Run Rate (ARR)."""
+    mrr = round(active_users * arpu, 2)
+    return {"mrr": mrr, "arr": round(mrr * 12, 2)}
+
+billing = makeconnectors(
+    name="billing_metrics",
+    description="Subscription revenue metrics",
+    tools=[calculate_mrr],
+)
+
+# Option A: Export standalone connector directly for Claude Desktop / Cursor
+# billing.run_mcp(transport="stdio")
+
+# Option B: Export an entire BaseApp (tools + Hybrid RAG + Knowledge Graph + Skills prompts)
+app = BaseApp(
+    name="OpsMCP",
+    model=gemini(api_key="AIzaSy...", model="gemini-2.0-flash"),
+    connectors=[git_mcp, billing],
 )
 
 if __name__ == "__main__":
-    # Boots as a standard Model Context Protocol server over stdio
-    analytics_connector.run_mcp(transport="stdio")
+    MCPExporter.save_claude_desktop_config(app, "claude_desktop_config.json")
+    app.run_mcp(transport="stdio")
 ```
 
-#### Connect to Claude Desktop or Cursor
-
-Add the connector to your `claude_desktop_config.json`:
+Example `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "enterprise_analytics": {
+    "synapse-ops": {
       "command": "python",
-      "args": ["/path/to/analytics_server.py"]
+      "args": ["ops_mcp_server.py"]
     }
   }
 }
 ```
 
-The tools are now instantly available as native function calls inside Claude Desktop and Cursor.
-
 ---
 
-### Use Case 3: Autonomous Workspace Assistant with OAuth Connectors
+### 5. Pluggable Models & Storage Backends
 
-Aggregate personal workspace data across Gmail and Notion with automated synchronization and entity extraction:
-
-```python
-from synapse import BaseApp
-from synapse.connectors import GmailConnectors, NotionConnectors
-from synapse.database import chromadb
-from synapse.graph import networkx
-from synapse.models import gemini
-from synapse.storage import vectorStorage
-
-app = BaseApp(
-    title="Executive Workspace Assistant",
-    model=gemini(model="gemini-2.0-flash", api_key="AIzaSy..."),
-    connectors=[
-        GmailConnectors(),    # Google Workspace OAuth connector
-        NotionConnectors(),   # Notion Pages & Databases connector
-    ],
-    vector_store=vectorStorage(database=chromadb("data/workspace_chroma")),
-    graph_store=networkx("data/workspace_graph.json"),
-)
-
-if __name__ == "__main__":
-    app.run(port=8000)
-```
-
-- Synchronize data via background indexing endpoints: `POST /sync/gmail` and `POST /sync/notion`.
-- Extracted emails and pages are indexed into ChromaDB and parsed into relational triples (e.g. `Author -> SENT -> Email`, `Document -> MENTIONS -> Project`).
-
----
-
-<a id="hybrid-rag"></a>
-## ✦ Dual-Channel Hybrid RAG Engine
-
-Synapse couples **dense vector search** with a **directed property graph** to eliminate the retrieval failure modes of single-channel systems.
+Switch inference providers and storage tiers without changing application logic:
 
 ```python
-from synapse.database import chromadb
-from synapse.graph import networkx
-from synapse.rag import HybridRAG
-from synapse.storage import vectorStorage
-
-# 1. Initialize persistent backends
-vector_db = vectorStorage(database=chromadb("data/chroma", embedding="bge-small"))
-graph_db = networkx("data/knowledge_graph.json")
-
-# 2. Add relational topology
-graph_db.add_relation("Alice Chen", "DIRECTS", "Core Infrastructure", source_type="Person", target_type="Department")
-graph_db.add_relation("Core Infrastructure", "OWNS", "Authentication Service", source_type="Department", target_type="System")
-graph_db.add_relation("Authentication Service", "USES", "Vault Secrets Engine", source_type="System", target_type="Tool")
-
-# 3. Query combined knowledge base
-rag = HybridRAG(vector_store=vector_db, graph_store=graph_db)
-context = rag.retrieve_context("Who directs the team responsible for the Authentication Service?")
-
-print("Detected Entities:", context["entities_detected"])
-print("Relational Graph Triples:", context["graph_facts"])
-```
-
-### Retrieval Context Injected into Prompts
-
-```text
-### RELATIONAL KNOWLEDGE GRAPH FACTS:
-- Alice Chen -> DIRECTS -> Core Infrastructure
-- Core Infrastructure -> OWNS -> Authentication Service
-- Authentication Service -> USES -> Vault Secrets Engine
-
-### RELEVANT DOCUMENT EXCERPTS:
-1. [CORE_INFRA - Team Roster]
-The Core Infrastructure department manages platform security, identity, and access management.
-```
-
----
-
-<a id="mcp-orchestration"></a>
-## ✦ Dynamic Tool Orchestration via MCP
-
-Synapse treats tools as first-class schemas adhering to Anthropic's Model Context Protocol (MCP). When you provide Python functions to `makeconnectors`, Synapse:
-1. Inspects function type hints and generates strict JSON Schema parameters.
-2. Extracts docstrings to generate tool descriptions for LLM function calling.
-3. Provides input sanitization, runtime execution, and trace logging.
-
-```python
-from synapse.connectors import makeconnectors
-
-def calculate_carbon_footprint(cloud_hours: float, instance_type: str = "c5.xlarge") -> dict:
-    """Estimates carbon footprint (kg CO2e) for cloud compute infrastructure workloads."""
-    base_factor = 0.045 if "xlarge" in instance_type else 0.020
-    emissions = round(cloud_hours * base_factor, 3)
-    return {"instance_type": instance_type, "hours": cloud_hours, "kg_co2e": emissions}
-
-# makeconnectors accepts single functions, lists, or dictionaries
-cloud_tools = makeconnectors(
-    name="cloud_optimizer",
-    description="Cloud computing cost and sustainability inspection tools",
-    tools=[calculate_carbon_footprint],
-)
-
-# Export as a FastMCP server or run as standalone MCP
-mcp_server = cloud_tools.to_mcp_server()
-```
-
----
-
-<a id="models"></a>
-## ✦ Pluggable Inference Providers
-
-Synapse abstracts LLM inference behind a unified streaming interface with support for local daemons and frontier cloud providers:
-
-```python
-from synapse.models import ollama, gemini, openai
-
-# 1. Local open-weights model via Ollama (zero network dependencies)
-local_brain = ollama(model="qwen2.5:0.5b", base_url="http://127.0.0.1:11434")
-
-# 2. Frontier reasoning via Google Gemini
-gemini_brain = gemini(model="gemini-2.0-flash", api_key="AIzaSy...")
-
-# 3. OpenAI / compatible endpoints (vLLM, Groq, Together)
-openai_brain = openai(model="gpt-4o", api_key="sk-...", base_url="https://api.openai.com/v1")
-```
-
-Switch models across any `BaseApp` without changing tool signatures, prompt templates, or storage backends.
-
----
-
-<a id="storage"></a>
-## ✦ Pluggable Storage & Graph Architecture
-
-Synapse provides architectural freedom with zero vendor lock-in. Pick between in-memory testing, local file persistence, or distributed enterprise clusters:
-
-```python
+from synapse.models import ollama, gemini, openai, get_model
 from synapse.database import in_memory, chromadb, qdrant, pgvector
 from synapse.graph import in_memory_graph, networkx, neo4j
 from synapse.storage import vectorStorage
 
-# Tier 1: Ephemeral In-Memory (Zero disk writes, pure RAM execution)
-ram_vector = vectorStorage(database=in_memory(embedding="bge-small"))
+# Models
+local_model = ollama(model="qwen2.5:0.5b", base_url="http://127.0.0.1:11434")
+gemini_model = gemini(api_key="AIzaSy...", model="gemini-2.0-flash")
+openai_model = openai(api_key="sk-...", model="gpt-4o-mini", base_url="https://api.openai.com/v1")
+dynamic_model = get_model("openai", api_key="sk-...", model="gpt-4o")
+
+# Storage Tier 1: Ephemeral In-Memory (RAM-only tests & prototypes)
+ram_vec = vectorStorage(database=in_memory(embedding="minilm"))
 ram_graph = in_memory_graph()
 
-# Tier 2: Persistent File-Based (ChromaDB + NetworkX JSON)
-file_vector = vectorStorage(database=chromadb("data/chroma", embedding="bge-small"))
-file_graph = networkx("data/knowledge_graph.json")
+# Storage Tier 2: Persistent Local Disk (ChromaDB + NetworkX JSON)
+disk_vec = vectorStorage(database=chromadb(path="./data/chroma", embedding="bge-small"))
+disk_graph = networkx("./data/graph.json")
 
-# Tier 3: Distributed Enterprise Cluster (Qdrant + Neo4j)
-cluster_vector = vectorStorage(database=qdrant(url="https://qdrant.internal.net", api_key="sk-..."))
-cluster_graph = neo4j(uri="bolt://neo4j.internal.net:7687", auth=("neo4j", "password"))
+# Storage Tier 3: Distributed Enterprise Cluster (Qdrant / PGVector + Neo4j)
+qdrant_vec = vectorStorage(database=qdrant(url="https://qdrant.example.com", api_key="..."))
+pg_vec = vectorStorage(database=pgvector(connection_string="postgresql+psycopg2://user:pass@host:5432/db"))
+neo_graph = neo4j(uri="bolt://localhost:7687", auth=("neo4j", "password"))
 ```
 
 ---
 
-<a id="skills"></a>
-## ✦ Agent Skills & Personas
+### 6. Agent Skills & OAuth Connectors
 
-Skills encapsulate domain knowledge, behavioral instructions, and evaluation guidelines into standardized `SKILL.md` documents. Registered skills are automatically exposed as callable MCP Prompts.
+Load bundled skills (`rag-analyst`, `knowledge-graph`, `mcp-orchestrator`, `mlflow-evaluator`), create custom Markdown skills with `makeskills`, and attach OAuth productivity connectors:
 
 ```python
 from synapse import BaseApp
-from synapse.skills import load_premade_skill, list_premade_skills, makeskills
+from synapse.connectors import GmailConnector, NotionConnector
+from synapse.skills import list_premade_skills, load_premade_skill, makeskills
 
-# 1. Inspect bundled premade skills
 print(list_premade_skills())
-# Output: ['rag-analyst', 'knowledge-graph', 'mcp-orchestrator', 'mlflow-evaluator', 'template']
+# ['rag-analyst', 'knowledge-graph', 'mcp-orchestrator', 'mlflow-evaluator', 'template']
 
-# 2. Load pre-packaged skill sets
-rag_analyst = load_premade_skill("rag-analyst")
-kg_specialist = load_premade_skill("knowledge-graph")
-
-# 3. Create a specialized domain persona from scratch
-security_reviewer = makeskills(
-    name="Application Security Auditor",
-    description="Audits source code and API configurations for OWASP Top 10 vulnerabilities",
-    prompt="""
-    You are an expert Application Security Auditor.
-    When analyzing code or architectures:
-    1. Check for command injection, broken authentication, and SSRF.
-    2. Flag insecure cryptography or hardcoded secrets.
-    3. Require parameterized queries for all database operations.
-    """.strip(),
-    tags=["security", "audit", "owasp"],
+security_auditor = makeskills(
+    name="Security Auditor",
+    description="Audits endpoints, auth headers, and SQL safety.",
+    prompt="Verify API key enforcement, path sandboxing, and SSRF protections.",
+    tags=["security", "audit"],
 )
 
-# 4. Attach skills to BaseApp
-app = BaseApp(skills=[rag_analyst, kg_specialist, security_reviewer])
+app = BaseApp(
+    name="ExecutiveAssistant",
+    connectors=[
+        GmailConnector(credentials_path="credentials.json"),
+        NotionConnector(),
+    ],
+    skills=[
+        load_premade_skill("rag-analyst"),
+        load_premade_skill("knowledge-graph"),
+        security_auditor,
+    ],
+)
 ```
 
 ---
 
-<a id="telemetry"></a>
-## ✦ MLflow Experiment Tracking & Telemetry
+### 7. MLflow Telemetry & RAG Evaluation
 
-Monitor production latency, evaluate retrieval quality, and track prompts, token throughput, and graph snapshots directly within MLflow:
+Enable automatic per-turn telemetry or instrument offline evaluations:
 
 ```python
 from synapse import BaseApp
 from synapse.telemetry import MLflowTracker
 
-# Automated tracking on all /chat turns:
 app = BaseApp(
-    title="Customer Operations Assistant",
+    name="SupportCopilot",
     mlflow_tracking=True,
-    mlflow_experiment="customer_ops_production",
+    mlflow_experiment="support_copilot_eval",
 )
 
-# Standalone experiment evaluation:
-tracker = MLflowTracker(experiment_name="rag_chunk_evaluation")
-
-with tracker.start_run(run_name="bge_small_top4"):
-    tracker.log_params({"embedding": "bge-small", "top_k": 4, "model": "qwen2.5:0.5b"})
-    tracker.log_metrics({"latency_ms": 32.4, "chunks_retrieved": 4, "graph_triples": 3})
-    tracker.log_artifact("data/knowledge_graph.json")
+tracker = MLflowTracker(experiment_name="rag_ablation")
+with tracker.start_run(run_name="minilm_top4"):
+    tracker.log_params({"embedding": "minilm", "max_hops": 2})
+    tracker.log_metrics({"latency_ms": 28.4, "chunks_retrieved": 4, "graph_triples": 3})
 ```
 
 ---
 
-<a id="inspector"></a>
-## ✦ Developer Inspector & 3D Knowledge Graph
+<a id="inspector-ui"></a>
+## Developer Workbench UI (`/inspector` & `/graph/export`)
 
-Synapse includes a built-in browser-based developer dashboard with real-time audit tools.
+Synapse serves a zero-build developer workbench out of the box when you run `app.run()`:
 
-### 1. Real-Time Developer Inspector (`/inspector`)
-Audit prompt execution, inspect vector chunk similarity scores, trace tool execution parameters, and inspect relational triples side-by-side:
+- **Left Rail (`Sessions` & `Pipeline`)**: Create, switch, or delete persisted SQLite sessions (`/sessions`) and toggle `Hybrid RAG` or `Tool Router` per request.
+- **Center Stream (`Chat Playground`)**: Editorial turn rows with collapsible real-time tool argument/result cards, formatted Markdown, code block copy actions, and a `⌘K`-focused prompt composer.
+- **Right Drawer (`Execution Trace`)**: Live per-turn telemetry displaying `Runtime`, `Tool Calls`, `Retrieved Chunks` with expandable excerpts, `Entities`, and `Graph Triples`.
+- **Topbar Tabs**:
+  1. **Chat Playground** — interactive SSE workbench & trace drawer
+  2. **Connectors & Sync** — inspect live tool parameter schemas, Gmail OAuth login status, `Extract Graph` sync options, and background indexing status
+  3. **Skills & Resources** — browse attached `SKILL.md` prompts and indexed `Resource` chunk counts
+  4. **3D Knowledge Graph** — embedded interactive WebGL graph explorer (`/graph/export`)
 
 <p align="center">
-  <img src="assets/inspector_preview.png" width="100%" alt="Synapse Inspector Dashboard" style="border-radius: 12px; border: 1px solid #27272a; box-shadow: 0 8px 28px rgba(0,0,0,0.5);"/>
+  <img src="assets/inspector_preview.png" width="100%" alt="Synapse v0.2.7 Developer Workbench Inspector" style="border-radius: 10px; border: 1px solid #22262e; box-shadow: 0 12px 32px rgba(0,0,0,0.45);"/>
 </p>
 
-### 2. Interactive 3D WebGL Knowledge Graph (`/graph/export`)
-Explore relational topologies, entity clusters, and multi-hop paths in an interactive force-directed WebGL canvas:
+### 3D WebGL Knowledge Graph (`/graph/export`)
+
+Inspect entity nodes, relationship types, search/filter nodes with `⌘K`, switch color palettes (`zinc`, `slate`, etc.), and fit camera bounds:
 
 <p align="center">
-  <img src="assets/graph_preview.png" width="100%" alt="Synapse 3D Knowledge Graph" style="border-radius: 12px; border: 1px solid #27272a; box-shadow: 0 8px 28px rgba(0,0,0,0.5);"/>
-</p>
-
-### 3. Connectors & Synchronization Hub (`/inspector` & `GET /connectors`)
-Audit registered tools, OAuth tokens, and execute manual background indexing from the Inspector's Connectors tab or REST API:
-
-<p align="center">
-  <img src="assets/connectors_preview.png" width="100%" alt="Synapse Connectors View" style="border-radius: 12px; border: 1px solid #27272a; box-shadow: 0 8px 28px rgba(0,0,0,0.5);"/>
-</p>
-
-### 4. Interactive OpenAPI Documentation (`/docs`)
-Explore and test all REST endpoints, SSE streams, sync triggers, and MCP exports:
-
-<p align="center">
-  <img src="assets/openapi_preview.png" width="100%" alt="Synapse OpenAPI Docs" style="border-radius: 12px; border: 1px solid #27272a; box-shadow: 0 8px 28px rgba(0,0,0,0.5);"/>
+  <img src="assets/graph_preview.png" width="100%" alt="Synapse 3D WebGL Knowledge Graph" style="border-radius: 10px; border: 1px solid #22262e; box-shadow: 0 12px 32px rgba(0,0,0,0.45);"/>
 </p>
 
 ---
 
-<a id="deployment"></a>
-## ✦ Deployment Paradigms: `app.run()` vs `conn.run_mcp()`
+<a id="cli"></a>
+## CLI Usage
 
-Synapse supports two primary execution paradigms:
+Synapse installs the `synapse` command (`pyproject.toml`):
 
-| Architectural Dimension | `app.run()` (Full Assistant Service) | `conn.run_mcp()` (Standalone MCP Server) |
-| :--- | :--- | :--- |
-| **System Role** | Complete AI backend with brain, storage & HTTP server | Specialized tool server exposed over standard I/O |
-| **Inference Engine** | Required (Ollama, Gemini, or OpenAI) | None needed (Host client acts as the brain) |
-| **Protocol Transport** | HTTP REST & Server-Sent Events (SSE) | Standard I/O (`stdio`) or SSE via MCP protocol |
-| **Developer UI** | Built-in Web Inspector (`/inspector`) & 3D Graph | Rendered inside client (Claude Desktop / Cursor) |
-| **Knowledge Base** | Ingests documents into Hybrid RAG | Attached as MCP Resources / Prompts |
-| **Primary Target** | Web applications, custom frontends, enterprise APIs | IDEs (Cursor), desktop apps (Claude Desktop, LibreChat) |
-| **Invocation** | `app.run(port=8000)` | `conn.run_mcp(transport="stdio")` |
+```bash
+# 1. Scaffold a starter Synapse project in ./my_app
+synapse init my_app
+
+# 2. Run environment, Ollama, storage, and OAuth diagnostics
+synapse doctor --data-dir ./data
+
+# 3. Start the Web Inspector & FastAPI server
+synapse serve --host 127.0.0.1 --port 8000 --data-dir ./data
+
+# 4. Run as an MCP server (stdio, sse, or streamable-http)
+synapse mcp --transport stdio --data-dir ./data
+synapse mcp --transport sse --host 0.0.0.0 --port 9000
+
+# 5. Export a Claude Desktop / Cursor MCP config
+synapse export --output claude_desktop_config.json
+```
 
 ---
 
-<a id="endpoints"></a>
-## ✦ API Reference Specifications
-
-When you boot `BaseApp`, Synapse mounts the following endpoints:
+<a id="api-reference"></a>
+## API Reference (`BaseApp` Routes)
 
 | Method | Endpoint | Category | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | **`/`** or **`/inspector`** | `Inspector` | Interactive Developer Inspector dashboard for chat, trace inspection, and tools. |
-| `POST` | **`/chat`** | `Chat` | Server-Sent Events (SSE) streaming endpoint for agent prompts, tool calls, and grounded replies. |
-| `GET` | **`/graph/export`** | `Graph` | Full-screen interactive 3D WebGL knowledge graph visualizer. |
-| `GET` | **`/graph/data`** | `Graph` | JSON payload containing all graph nodes, directed links, color tokens, and stats. |
-| `GET` | **`/connectors`** | `Sync` | Lists all registered connectors, descriptions, and active tools. |
-| `POST` | **`/sync/{name}`** | `Sync` | Triggers background synchronization and indexing for a specific connector. |
-| `GET` | **`/sync/status`** | `Sync` | Returns current synchronization progress, item counts, and timestamps. |
-| `GET` | **`/mcp/export`** | `MCP` | Exports active tools into Claude Desktop config format and FastMCP manifests. |
-| `GET` | **`/skills`** | `Skills` | Returns registered agent skills and specialized system instructions. |
-| `GET` | **`/resources`** | `Resources` | Lists static reference documents and indexed data collections. |
-| `GET` | **`/info`** | `Inspector` | Overview of running model provider, connector count, and framework version. |
-| `GET` | **`/health`** | `System` | Health check endpoint returning service readiness and item counts. |
-| `GET` | **`/docs`** | `Docs` | Interactive Swagger / OpenAPI documentation with try-it-out capabilities. |
+| `GET` | **`/`** / **`/inspector`** | `Inspector` | Developer Workbench web UI |
+| `GET` | **`/info`** | `Inspector` | Active model, connector summary, and version metadata |
+| `POST` | **`/chat`** | `Chat` | Streaming SSE chat endpoint (`tool_start`, `tool_result`, `context`, `delta`, `done`) |
+| `GET` | **`/sessions`** | `Sessions` | Lists persisted conversation sessions |
+| `GET` | **`/sessions/{session_id}`** | `Sessions` | Retrieves turn history for a session |
+| `DELETE` | **`/sessions/{session_id}`** | `Sessions` | Clears/deletes a conversation session |
+| `GET` | **`/connectors`** | `Sync` | Lists registered connectors and readiness status |
+| `GET` | **`/connectors/{name}/tools`** | `Sync` | Lists MCP tool schemas for a connector |
+| `GET` | **`/sync/servers`** | `Sync` | Alias returning registered connector/server metadata |
+| `POST` | **`/sync/{connector_name}`** | `Sync` | Triggers background sync into Vector + Graph stores |
+| `GET` | **`/sync/status`** | `Sync` | Returns active/last sync progress and counts |
+| `GET` | **`/auth/status`** | `Auth` | Returns authentication status per connector |
+| `POST` | **`/auth/gmail/upload-credentials`** | `Auth` | Uploads Google OAuth `credentials.json` |
+| `POST` | **`/auth/gmail/login`** / **`disconnect`** | `Auth` | Completes or revokes Gmail OAuth session |
+| `GET` | **`/graph/data`** | `Graph` | JSON nodes, directed links, and totals |
+| `GET` | **`/graph/export`** | `Graph` | Standalone interactive 3D WebGL graph HTML |
+| `GET` | **`/mcp/export`** | `MCP` | Tool manifests and Claude Desktop config export |
+| `GET` | **`/skills`** | `Skills` | Lists registered agent skills and instructions |
+| `GET` | **`/resources`** | `Resources` | Lists attached `Resource` collections and chunk counts |
+| `GET` | **`/preview/{file_path}`** | `System` | Path-jailed artifact preview inside `data_dir` |
+| `GET` | **`/health`** | `System` | Runtime health check, model reachability, and store counts |
+| `GET` | **`/docs`** | `Docs` | Interactive Swagger / OpenAPI documentation |
 
 ---
 
-<a id="benchmarks"></a>
-## ✦ Benchmarks & Performance Metrics
-
-Engineered for high throughput and low latency on development laptops (Apple Silicon, x86_64) and enterprise server environments:
-
-| Operation | Standard Implementation | Synapse Architecture | Measured Performance Gain |
-| :--- | :--- | :--- | :--- |
-| **Embedding Model Startup** | PyTorch Transformer (Cold start 4.2s) | `LazyFastEmbedEmbeddings` ONNX runtime | **17.6x faster cold start** (<240ms) |
-| **Graph Traversal Lookup** | Linear scan over nodes $O(N)$ | Case-insensitive indexed map $O(1)$ | **Instant retrieval (<1ms)** |
-| **In-Memory Vector Search** | Full sort $O(M \log M)$ + repeated norms | Pre-computed norms + `heapq.nlargest` | **8.4x higher query throughput** |
-| **Document Batch Ingestion** | Single-item inserts & disk writes | Batched vector ingestion & atomic graph flush | **12.5x faster ingestion** |
-| **Health Check Probe** | Blind network probe (1000ms delay) | In-memory key verification + 400ms probe | **< 1ms response latency** |
-
----
-
-<a id="qa"></a>
-## ✦ Security & Quality Assurance
-
-Synapse enforces strict quality, coverage, and security standards across the entire codebase:
+<a id="verification"></a>
+## Quality Assurance & Security
 
 ```bash
-# Run pytest test suite (31 unit tests)
-pytest tests/
+# Run full offline test suite (83 tests)
+python -m pytest -v
 
-# Run AST-level security audit (0 vulnerabilities)
-bandit -r synapse
-
-# Check code style, types, and modern standards
+# Linter & formatting check
 ruff check synapse/ tests/
+
+# Static security scan
+bandit -q -r synapse
+
+# Build & validate wheel / sdist
+uv build && twine check dist/*
 ```
 
 ---
 
-<a id="license"></a>
-## ✦ License
+## License
 
-Synapse is open-source software licensed under the [MIT License](LICENSE).
+Synapse is open-source software released under the [MIT License](LICENSE).
