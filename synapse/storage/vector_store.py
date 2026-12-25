@@ -5,34 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from langchain_core.documents import Document
-
 from synapse.config import (
     DEFAULT_CHROMA_COLLECTION,
     DEFAULT_CHROMA_DIR,
 )
 from synapse.database.base import BaseVectorDB
-from synapse.database.chroma import ChromaDB
+from synapse.types import Document
 
 
 class VectorStorage:
-    """Universal vector storage container wrapping pluggable database backends.
-
-    Example:
-        ```python
-        from synapse.database import chromadb, in_memory
-        from synapse.storage import vectorStorage
-
-        # With persistent ChromaDB:
-        storage = vectorStorage(database=chromadb("data/chroma_db"))
-
-        # With pure in-memory database:
-        storage = vectorStorage(database=in_memory())
-
-        # With remote online ChromaDB:
-        storage = vectorStorage(database=chromadb(host="localhost", port=8000))
-        ```
-    """
+    """Universal vector storage container wrapping pluggable database backends."""
 
     def __init__(
         self,
@@ -45,21 +27,12 @@ class VectorStorage:
         persist_directory: str | Path | None = None,
         **kwargs: Any,
     ) -> None:
-        """Initializes the VectorStorage container.
-
-        Args:
-            database: Optional BaseVectorDB instance (e.g. chromadb(), in_memory(), qdrant()).
-            persist_dir: Optional filesystem path for local ChromaDB if database not provided.
-            collection_name: Collection name. Defaults to 'synapse_memory'.
-            embedding: Embedding model name ('fastembed', 'minilm', 'openai', etc.) or Embeddings object.
-            embedding_model: Backward-compatible alias for embedding model name.
-            persist_directory: Backward-compatible alias for persist_dir.
-            **kwargs: Extra database parameters.
-        """
+        """Initializes the VectorStorage container."""
         if database is not None:
             self.database = database
         else:
-            # Default to ChromaDB backend
+            from synapse.database.chroma import ChromaDB
+
             target_path = persist_dir or persist_directory or DEFAULT_CHROMA_DIR
             self.database = ChromaDB(
                 path=target_path,
@@ -79,6 +52,13 @@ class VectorStorage:
         for i, item in enumerate(documents):
             if isinstance(item, Document):
                 docs_to_add.append(item)
+            elif hasattr(item, "page_content") and hasattr(item, "metadata"):
+                docs_to_add.append(
+                    Document(
+                        page_content=str(item.page_content),
+                        metadata=dict(item.metadata or {}),
+                    )
+                )
             else:
                 meta = metadatas[i] if metadatas and i < len(metadatas) else {}
                 docs_to_add.append(Document(page_content=str(item), metadata=meta))
@@ -89,9 +69,15 @@ class VectorStorage:
         query: str,
         k: int = 4,
         filter_dict: dict[str, Any] | None = None,
+        query_embedding: list[float] | None = None,
     ) -> list[Document]:
         """Performs nearest-neighbor semantic search."""
-        return self.database.similarity_search(query=query, k=k, filter_dict=filter_dict)
+        return self.database.similarity_search(
+            query=query,
+            k=k,
+            filter_dict=filter_dict,
+            query_embedding=query_embedding,
+        )
 
     def search(
         self,
@@ -111,6 +97,12 @@ class VectorStorage:
             for d in docs
         ]
 
+    def delete(self, ids: list[str]) -> int:
+        """Deletes document chunks by ID if supported by the underlying backend."""
+        if hasattr(self.database, "delete"):
+            return int(self.database.delete(ids))
+        return 0
+
     def count(self) -> int:
         """Returns the total number of document chunks currently indexed."""
         return self.database.count()
@@ -118,6 +110,11 @@ class VectorStorage:
     def clear(self) -> None:
         """Clears all indexed records."""
         self.database.clear()
+
+    def close(self) -> None:
+        """Closes the underlying database client and releases locks."""
+        if hasattr(self.database, "close"):
+            self.database.close()
 
 
 # Developer-friendly alias matching user specification
