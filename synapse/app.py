@@ -3,42 +3,68 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import inspect
 import json
+import logging
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from langchain_core.documents import Document
 from pydantic import BaseModel, Field
 
-from synapse.config import DEFAULT_DATA_DIR
-from synapse.connectors.base import BaseConnector
-from synapse.connectors.gmail import GmailConnector
-from synapse.database.base import BaseVectorDB
-from synapse.database.chroma import chromadb
-from synapse.export.mcp_exporter import MCPExporter
-from synapse.graph.base import BaseGraphStore
-from synapse.graph.networkx_store import networkx
-from synapse.inspector.template import render_inspector_html
+try:
+    from synapse.types import Document
+except ImportError:
+    from langchain_core.documents import Document  # type: ignore[assignment,no-redef]
+
+from synapse.config import (
+    DEFAULT_CORS_ORIGIN_REGEX,
+    DEFAULT_CORS_ORIGINS,
+    DEFAULT_DATA_DIR,
+    DEFAULT_MAX_UPLOAD_BYTES,
+)
 from synapse.models.base import BaseModelProvider
 from synapse.models.ollama import OllamaModel
 from synapse.rag.hybrid_rag import HybridRAGEngine
 from synapse.resource.resource import Resource
-from synapse.skills.skill import Skill, load_premade_skill, makeskills
-from synapse.storage.graph_exporter import GraphExporter
-from synapse.storage.vector_store import VectorStorage
+from synapse.skills.skill import Skill, SkillRegistry, load_premade_skill, makeskills
 from synapse.telemetry.mlflow_tracker import MLflowTracker
+
+if TYPE_CHECKING:
+    from synapse.connectors.base import BaseConnector
+    from synapse.database.base import BaseVectorDB
+    from synapse.graph.base import BaseGraphStore
+    from synapse.storage.vector_store import VectorStorage
+
+logger = logging.getLogger(__name__)
+
+
+def _get_accel_status() -> dict[str, Any]:
+    """Returns native `synapse-turbo` acceleration status safely."""
+    try:
+        from synapse._accel import accel_status
+
+        return dict(accel_status())
+    except ImportError:
+        return {"turbo_available": False, "turbo_enabled": False, "mode": "pure_python"}
+    except Exception as exc:
+        return {
+            "turbo_available": False,
+            "turbo_enabled": False,
+            "mode": "pure_python",
+            "error": str(exc),
+        }
 
 
 class ChatMessagePayload(BaseModel):
@@ -159,34 +185,82 @@ class BaseApp:
 
         self.model = model or OllamaModel()
 
-        # Resolve vector store (supports persistent_storage or vector_store)
+        # Resolve vector store lazily (supports persistent_storage or vector_store)
         storage_arg = persistent_storage if persistent_storage is not None else vector_store
-        if isinstance(storage_arg, VectorStorage):
-            self.vector_store: VectorStorage | None = storage_arg
-        elif isinstance(storage_arg, BaseVectorDB):
-            self.vector_store = VectorStorage(database=storage_arg)
-        elif storage_arg is True:
+        self.vector_store: VectorStorage | None = None
+        if storage_arg is True:
             resolved_data_dir.mkdir(parents=True, exist_ok=True)
-            self.vector_store = VectorStorage(database=chromadb(path=self.data_dir / "chroma_db"))
-        else:
-            self.vector_store = None
+            try:
+                from synapse.storage.vector_store import VectorStorage
+                from synapse.database.chroma import chromadb as _chromadb
 
-        # Resolve graph store (supports Visualize_graph, visualize_graph, or graph_store)
+                self.vector_store = VectorStorage(
+                    database=_chromadb(path=self.data_dir / "chroma_db")
+                )
+            except ImportError:
+                logger.warning(
+                    "ChromaDB optional extra is not installed (install with: "
+                    "pip install 'synapse-framework[chroma]'); falling back to InMemoryDB."
+                )
+                try:
+                    from synapse.storage.vector_store import VectorStorage
+                    from synapse.database.memory import in_memory as _in_memory
+
+                    self.vector_store = VectorStorage(database=_in_memory())
+                except ImportError as exc:
+                    logger.warning(
+                        "InMemoryDB unavailable (%s); disabling vector_store.", exc
+                    )
+                    self.vector_store = None
+        elif storage_arg is not None and not isinstance(storage_arg, bool):
+            from synapse.database.base import BaseVectorDB
+
+            try:
+                from synapse.storage.vector_store import VectorStorage
+            except ImportError:
+                VectorStorage = None  # type: ignore[assignment,misc]
+
+            if VectorStorage is not None and isinstance(storage_arg, VectorStorage):
+                self.vector_store = storage_arg
+            elif isinstance(storage_arg, BaseVectorDB):
+                if VectorStorage is not None:
+                    self.vector_store = VectorStorage(database=storage_arg)
+                else:
+                    self.vector_store = storage_arg  # type: ignore[assignment]
+
+        # Resolve graph store lazily (supports Visualize_graph, visualize_graph, or graph_store)
         graph_arg = (
             Visualize_graph
             if Visualize_graph is not None
             else (visualize_graph if visualize_graph is not None else graph_store)
         )
-        if isinstance(graph_arg, BaseGraphStore):
-            self.graph_store: BaseGraphStore | None = graph_arg
-        elif graph_arg is True:
+        self.graph_store: BaseGraphStore | None = None
+        if graph_arg is True:
             resolved_data_dir.mkdir(parents=True, exist_ok=True)
-            self.graph_store = networkx(filepath=self.data_dir / "graph.json")
-        else:
-            self.graph_store = None
+            try:
+                from synapse.graph.networkx_store import networkx as _networkx
+
+                self.graph_store = _networkx(filepath=self.data_dir / "graph.json")
+            except ImportError:
+                logger.warning(
+                    "NetworkX is not installed (install with: pip install networkx); "
+                    "disabling graph_store."
+                )
+                self.graph_store = None
+        elif graph_arg is not None and not isinstance(graph_arg, bool):
+            from synapse.graph.base import BaseGraphStore
+
+            if isinstance(graph_arg, BaseGraphStore):
+                self.graph_store = graph_arg
 
         if data_dir is not None:
             resolved_data_dir.mkdir(parents=True, exist_ok=True)
+
+        self._sync_state_lock = threading.RLock()
+        self._sync_locks: dict[str, asyncio.Lock] = {}
+        self._active_sync_count = 0
+        self._session_lock = threading.RLock()
+        self._graph_lock = threading.RLock()
 
         self.rag_engine = HybridRAGEngine(
             vector_store=self.vector_store,
@@ -196,6 +270,8 @@ class BaseApp:
         self._connectors: dict[str, BaseConnector] = {}
         active_connectors = connectors if connectors is not None else connector
         if active_connectors is not None:
+            from synapse.connectors.base import BaseConnector
+
             if isinstance(active_connectors, BaseConnector):
                 self.add_connector(active_connectors)
             elif isinstance(active_connectors, (list, tuple, set)):
@@ -223,8 +299,8 @@ class BaseApp:
                 for sk_name in ("rag-analyst", "knowledge-graph", "mcp-orchestrator"):
                     try:
                         self.add_skill(load_premade_skill(sk_name))
-                    except Exception:
-                        pass  # nosec B110
+                    except Exception as exc:
+                        logger.debug("Skipping premade skill '%s': %s", sk_name, exc)
             elif isinstance(skills, (list, tuple)):
                 for s in skills:
                     self.add_skill(s)
@@ -235,8 +311,8 @@ class BaseApp:
             for sk_name in ("rag-analyst", "knowledge-graph", "mcp-orchestrator"):
                 try:
                     self.add_skill(load_premade_skill(sk_name))
-                except Exception:
-                    pass  # nosec B110
+                except Exception as exc:
+                    logger.debug("Skipping premade skill '%s': %s", sk_name, exc)
 
         self._resources: list[Resource] = []
         active_resources = resources if resources is not None else resource
@@ -263,116 +339,122 @@ class BaseApp:
         self._sessions: dict[str, list[dict[str, str]]] = {}
         self._session_db_path: Path | None = None
 
-        is_persistent_vs = False
-        if self.vector_store is not None:
-            db_obj = getattr(self.vector_store, "database", self.vector_store)
-            db_cls = type(db_obj).__name__.lower()
-            if "inmemory" not in db_cls and getattr(db_obj, "location", None) != ":memory:":
-                is_persistent_vs = True
-
-        if self.session_memory or is_persistent_vs:
+        if self.session_memory:
             resolved_data_dir.mkdir(parents=True, exist_ok=True)
             self._session_db_path = resolved_data_dir / "sessions.db"
             self._init_session_db()
 
     def _init_session_db(self) -> None:
-        """Initializes SQLite session persistence and loads any saved sessions."""
+        """Initializes SQLite session persistence with WAL mode and loads saved sessions."""
         if self._session_db_path is None:
             return
-        conn = sqlite3.connect(self._session_db_path)
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS sessions (
-                        session_id TEXT PRIMARY KEY,
-                        messages_json TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
+        with self._session_lock:
+            conn = sqlite3.connect(self._session_db_path, timeout=10.0)
+            try:
+                with conn:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    conn.execute("PRAGMA synchronous=NORMAL;")
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS sessions (
+                            session_id TEXT PRIMARY KEY,
+                            messages_json TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
                     )
-                    """
-                )
-                rows = conn.execute(
-                    "SELECT session_id, messages_json FROM sessions ORDER BY updated_at ASC"
-                ).fetchall()
-            for sid, msgs_json in rows:
-                try:
-                    loaded = json.loads(msgs_json)
-                    if isinstance(loaded, list):
-                        self._sessions[str(sid)] = [
-                            {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
-                            for m in loaded
-                            if isinstance(m, dict)
-                        ]
-                except json.JSONDecodeError:
-                    continue
-        finally:
-            conn.close()
+                    rows = conn.execute(
+                        "SELECT session_id, messages_json FROM sessions ORDER BY updated_at ASC"
+                    ).fetchall()
+                for sid, msgs_json in rows:
+                    try:
+                        loaded = json.loads(msgs_json)
+                        if isinstance(loaded, list):
+                            self._sessions[str(sid)] = [
+                                {
+                                    "role": str(m.get("role", "user")),
+                                    "content": str(m.get("content", "")),
+                                }
+                                for m in loaded
+                                if isinstance(m, dict)
+                            ]
+                    except json.JSONDecodeError:
+                        continue
+            finally:
+                conn.close()
 
     def _save_session_to_db(self, session_id: str, messages: list[dict[str, str]]) -> None:
         if self._session_db_path is None:
             return
-        conn = sqlite3.connect(self._session_db_path)
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO sessions (session_id, messages_json, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(session_id) DO UPDATE SET
-                        messages_json = excluded.messages_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        session_id,
-                        json.dumps(messages),
-                        datetime.now(timezone.utc).isoformat(),
-                    ),
-                )
-        finally:
-            conn.close()
+        with self._session_lock:
+            conn = sqlite3.connect(self._session_db_path, timeout=10.0)
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO sessions (session_id, messages_json, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(session_id) DO UPDATE SET
+                            messages_json = excluded.messages_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            session_id,
+                            json.dumps(messages),
+                            datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
+            finally:
+                conn.close()
 
     def _delete_session_from_db(self, session_id: str) -> None:
         if self._session_db_path is None:
             return
-        conn = sqlite3.connect(self._session_db_path)
-        try:
-            with conn:
-                conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-        finally:
-            conn.close()
+        with self._session_lock:
+            conn = sqlite3.connect(self._session_db_path, timeout=10.0)
+            try:
+                with conn:
+                    conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            finally:
+                conn.close()
 
     def get_session(self, session_id: str) -> list[dict[str, str]]:
         """Returns stored conversation turns for a session ID."""
-        return [dict(m) for m in self._sessions.get(session_id, [])]
+        with self._session_lock:
+            return [dict(m) for m in self._sessions.get(session_id, [])]
 
     def list_sessions(self) -> list[dict[str, Any]]:
         """Returns metadata summaries for all active conversation sessions."""
-        return [
-            {"session_id": sid, "message_count": len(msgs)}
-            for sid, msgs in self._sessions.items()
-        ]
+        with self._session_lock:
+            return [
+                {"session_id": sid, "message_count": len(msgs)}
+                for sid, msgs in self._sessions.items()
+            ]
 
     def append_session_turns(
         self, session_id: str, turns: list[dict[str, str]]
     ) -> list[dict[str, str]]:
         """Appends message turns to a session and persists to SQLite if enabled."""
-        history = self._sessions.setdefault(session_id, [])
-        for turn in turns:
-            history.append(
-                {
-                    "role": str(turn.get("role", "user")),
-                    "content": str(turn.get("content", "")),
-                }
-            )
-        self._save_session_to_db(session_id, history)
-        return history
+        with self._session_lock:
+            history = self._sessions.setdefault(session_id, [])
+            for turn in turns:
+                history.append(
+                    {
+                        "role": str(turn.get("role", "user")),
+                        "content": str(turn.get("content", "")),
+                    }
+                )
+            snapshot = [dict(m) for m in history]
+            self._save_session_to_db(session_id, snapshot)
+            return snapshot
 
     def delete_session(self, session_id: str) -> bool:
         """Deletes a session from memory and SQLite storage if present."""
-        existed = session_id in self._sessions
-        self._sessions.pop(session_id, None)
-        self._delete_session_from_db(session_id)
-        return existed
+        with self._session_lock:
+            existed = session_id in self._sessions
+            self._sessions.pop(session_id, None)
+            self._delete_session_from_db(session_id)
+            return existed
 
     @property
     def title(self) -> str:
@@ -414,8 +496,39 @@ class BaseApp:
         """Returns registered tools across all connectors."""
         collected: list[dict[str, Any]] = []
         for conn in self._connectors.values():
-            if hasattr(conn, "_cached_schemas") and isinstance(conn._cached_schemas, list):
-                collected.extend(conn._cached_schemas)
+            cached_schemas = getattr(conn, "_cached_schemas", None)
+            tools_cache = getattr(conn, "_tools_cache", None)
+            static_tools = getattr(conn, "static_tools", None)
+            if isinstance(cached_schemas, list) and cached_schemas:
+                for item in cached_schemas:
+                    if isinstance(item, dict):
+                        collected.append(
+                            {
+                                "server": conn.name,
+                                "connector": conn.name,
+                                **item,
+                            }
+                        )
+            elif isinstance(tools_cache, list) and tools_cache:
+                for item in tools_cache:
+                    if isinstance(item, dict):
+                        collected.append(
+                            {
+                                "server": conn.name,
+                                "connector": conn.name,
+                                **item,
+                            }
+                        )
+            elif isinstance(static_tools, list) and static_tools:
+                for item in static_tools:
+                    if isinstance(item, dict):
+                        collected.append(
+                            {
+                                "server": conn.name,
+                                "connector": conn.name,
+                                **item,
+                            }
+                        )
             elif hasattr(conn, "tools_dict") and isinstance(conn.tools_dict, dict):
                 for tname in conn.tools_dict.keys():
                     collected.append(
@@ -460,12 +573,30 @@ class BaseApp:
         return collected
 
     def add_skill(self, skill: Skill | str | Path | list[Any] | tuple[Any, ...]) -> Any:
-        """Registers a Skill or sequence of skills into this application."""
+        """Registers a Skill, directory of skill markdown files, or sequence of skills."""
         if isinstance(skill, (list, tuple)):
             return [self.add_skill(s) for s in skill]
         if callable(skill) and not isinstance(skill, Skill):
             return None
+        if isinstance(skill, (str, Path)):
+            raw_s = str(skill).strip()
+            if raw_s and "\n" not in raw_s and len(raw_s) <= 512:
+                try:
+                    cand = Path(raw_s)
+                    if cand.exists() and cand.is_dir():
+                        discovered = SkillRegistry.discover(
+                            cand, include_all_markdown=True
+                        ).list()
+                        for item in discovered:
+                            self._skills.append(item)
+                        return discovered
+                except OSError:
+                    pass
         sk = skill if isinstance(skill, Skill) else makeskills(skill)
+        if isinstance(sk, list):
+            for item in sk:
+                self._skills.append(item)
+            return sk
         self._skills.append(sk)
         return sk
 
@@ -485,6 +616,40 @@ class BaseApp:
                 return s
         return None
 
+    def _derive_resource_name(self, raw_resource: Any) -> str:
+        """Derives a descriptive, collision-free resource name for string/Path/dict inputs."""
+        base = ""
+        if isinstance(raw_resource, Path):
+            base = raw_resource.stem or raw_resource.name or "resource"
+        elif isinstance(raw_resource, str):
+            clean = raw_resource.strip()
+            if clean and "\n" not in clean and len(clean) <= 512:
+                try:
+                    cand = Path(clean)
+                    if cand.exists():
+                        base = cand.stem or cand.name or "resource"
+                except OSError:
+                    pass
+            if not base:
+                base = f"text_{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:8]}"
+        elif isinstance(raw_resource, dict):
+            base = str(
+                raw_resource.get("name")
+                or raw_resource.get("title")
+                or f"resource_{len(self._resources) + 1}"
+            ).strip()
+        else:
+            base = f"resource_{len(self._resources) + 1}"
+
+        base = base or "resource"
+        existing = {r.name.lower() for r in self._resources}
+        if base.lower() not in existing:
+            return base
+        idx = 2
+        while f"{base}_{idx}".lower() in existing:
+            idx += 1
+        return f"{base}_{idx}"
+
     def add_resource(
         self,
         resource: Resource | str | Path | Any,
@@ -493,22 +658,31 @@ class BaseApp:
         """Registers and indexes a Resource or list of resources into vector storage and knowledge graph."""
         if isinstance(resource, (list, tuple)) and not isinstance(resource, (str, Path)):
             return [self.add_resource(r, extract_graph=extract_graph) for r in resource]
-        res = resource if isinstance(resource, Resource) else Resource(documents=resource)
+        if isinstance(resource, Resource):
+            res = resource
+        else:
+            res = Resource(
+                name=self._derive_resource_name(resource),
+                documents=resource,
+            )
         self._resources.append(res)
         should_extract = self.auto_extract_graph if extract_graph is None else bool(extract_graph)
-        res.index_into(
-            self.vector_store,
-            self.graph_store,
-            extract_graph=should_extract,
-            model=self.model,
-        )
+        with self._graph_lock:
+            res.index_into(
+                self.vector_store,
+                self.graph_store,
+                extract_graph=should_extract,
+                model=self.model,
+            )
         if self.vector_store is not None:
             try:
-                self.sync_state["items_synced"] = max(
-                    self.sync_state.get("items_synced", 0), self.vector_store.count()
-                )
-            except Exception:
-                pass  # nosec B110
+                count = self.vector_store.count()
+                with self._sync_state_lock:
+                    self.sync_state["items_synced"] = max(
+                        self.sync_state.get("items_synced", 0), count
+                    )
+            except Exception as exc:
+                logger.debug("Failed to refresh vector_store count: %s", exc)
         return res
 
     def list_resources(self) -> list[Resource]:
@@ -526,6 +700,14 @@ class BaseApp:
             if r.name.lower() == name.lower():
                 return r
         return None
+
+    def _save_graph_safe(self) -> None:
+        if self.graph_store is not None and hasattr(self.graph_store, "save"):
+            with self._graph_lock:
+                try:
+                    self.graph_store.save()
+                except Exception as exc:
+                    logger.debug("Failed to persist graph store: %s", exc)
 
     async def execute_tool_and_index(
         self,
@@ -545,8 +727,8 @@ class BaseApp:
         is_tool_error = (
             isinstance(raw_result, dict)
             and "error" in raw_result
-            and len(raw_result) <= 2
-            and set(raw_result.keys()) <= {"error", "detail"}
+            and bool(raw_result.get("error"))
+            and set(raw_result.keys()) <= {"error", "detail", "code", "status", "message"}
         )
 
         records: list[dict[str, Any]] = []
@@ -564,6 +746,7 @@ class BaseApp:
         live_triples: list[str] = []
 
         all_docs: list[Document] = []
+        pending_relations: list[dict[str, Any]] = []
         for idx, rec in enumerate(records, start=1):
             # 1. Collect chunks for batch vector upsert
             if self.vector_store is not None:
@@ -577,56 +760,81 @@ class BaseApp:
             live_chunks.append(chunk_meta)
             live_triples.append(triple)
 
-            # 3. Add triple to knowledge graph (atomic batch without saving on each item)
+            # 3. Collect triple for atomic knowledge graph update
             if self.graph_store is not None:
                 parts = [p.strip() for p in triple.split("->")]
                 if len(parts) == 3:
                     src, rel, tgt = parts
-                    self.graph_store.add_relation(
-                        source=src,
-                        relation=rel,
-                        target=tgt,
-                        metadata={"source": connector_name},
-                        auto_save=False,
+                    pending_relations.append(
+                        {
+                            "source": src,
+                            "relation": rel,
+                            "target": tgt,
+                            "metadata": {"source": connector_name},
+                        }
                     )
 
             # 4. Optional deep LLM triple extraction
             if extract_graph and self.graph_store is not None:
-                body = str(rec.get("body") or rec.get("content") or "")
+                body = str(
+                    rec.get("body")
+                    or rec.get("content")
+                    or rec.get("text")
+                    or rec.get("description")
+                    or rec.get("snippet")
+                    or ""
+                )
                 if body:
                     deep_triples = await self.model.extract_triples(body[:1200])
                     for t in deep_triples:
-                        self.graph_store.add_relation(
-                            source=t["source"],
-                            relation=t["relation"],
-                            target=t["target"],
-                            source_type=t.get("source_type", "Default"),
-                            target_type=t.get("target_type", "Default"),
-                            auto_save=False,
+                        pending_relations.append(
+                            {
+                                "source": t["source"],
+                                "relation": t["relation"],
+                                "target": t["target"],
+                                "source_type": t.get("source_type", "Default"),
+                                "target_type": t.get("target_type", "Default"),
+                            }
                         )
 
-        # Single atomic batch upsert to vector store
+        # Single atomic batch upsert to vector store off the event loop
         if self.vector_store is not None and all_docs:
-            self.vector_store.add_documents(all_docs)
+            await asyncio.to_thread(self.vector_store.add_documents, all_docs)
 
-        # Single atomic graph persistence save
-        if self.graph_store is not None and hasattr(self.graph_store, "save"):
-            try:
-                self.graph_store.save()
-            except Exception:
-                pass  # nosec B110
+        # Single atomic graph update & save off the event loop
+        if self.graph_store is not None and (pending_relations or hasattr(self.graph_store, "save")):
+            def _update_and_save_graph() -> None:
+                with self._graph_lock:
+                    for rel_item in pending_relations:
+                        self.graph_store.add_relation(
+                            **rel_item,
+                            auto_save=False,
+                        )
+                    if hasattr(self.graph_store, "save"):
+                        try:
+                            self.graph_store.save()
+                        except Exception as exc:
+                            logger.debug("Failed to persist graph store: %s", exc)
+
+            await asyncio.to_thread(_update_and_save_graph)
 
         try:
             if self.vector_store is not None:
-                self.sync_state["items_synced"] = max(
-                    self.sync_state.get("items_synced", 0), self.vector_store.count()
-                )
+                vs_count = await asyncio.to_thread(self.vector_store.count)
+                with self._sync_state_lock:
+                    self.sync_state["items_synced"] = max(
+                        self.sync_state.get("items_synced", 0), vs_count
+                    )
             else:
+                with self._sync_state_lock:
+                    self.sync_state["items_synced"] = self.sync_state.get("items_synced", 0) + len(
+                        records
+                    )
+        except Exception:
+            with self._sync_state_lock:
                 self.sync_state["items_synced"] = self.sync_state.get("items_synced", 0) + len(
                     records
                 )
-        except Exception:
-            self.sync_state["items_synced"] = self.sync_state.get("items_synced", 0) + len(records)
 
         arg_str = ", ".join(f"{k}='{v}'" for k, v in args.items())
         err_msg: str | None = None
@@ -717,12 +925,15 @@ class BaseApp:
         matching_active_conns: list[BaseConnector] = []
 
         for conn in self._connectors.values():
-            if not conn.matches_intent(user_message):
-                continue
-            if not conn.is_authenticated():
-                unauthenticated_connectors.append(conn.name)
-                continue
-            matching_active_conns.append(conn)
+            try:
+                if not conn.matches_intent(user_message):
+                    continue
+                if not conn.is_authenticated():
+                    unauthenticated_connectors.append(conn.name)
+                    continue
+                matching_active_conns.append(conn)
+            except Exception as exc:
+                logger.debug("Connector intent/auth check failed for '%s': %s", conn.name, exc)
 
         if matching_active_conns:
             tool_lists = await asyncio.gather(
@@ -1022,7 +1233,8 @@ class BaseApp:
         assistant_response = "".join(full_tokens)
 
         if session_id:
-            self.append_session_turns(
+            await asyncio.to_thread(
+                self.append_session_turns,
                 session_id,
                 [
                     {"role": "user", "content": message},
@@ -1031,7 +1243,8 @@ class BaseApp:
             )
 
         if getattr(self, "mlflow_tracker", None) and self.mlflow_tracker.is_available():
-            self.mlflow_tracker.log_chat_turn(
+            await asyncio.to_thread(
+                self.mlflow_tracker.log_chat_turn,
                 message=message,
                 response=assistant_response,
                 latency_ms=latency_ms,
@@ -1043,6 +1256,7 @@ class BaseApp:
                 if "merged_triples" in locals()
                 else len(live_tool_triples),
                 tools_executed=executed_tools,
+                session_id=session_id,
             )
 
         yield {
@@ -1073,6 +1287,51 @@ class BaseApp:
                 buf.append(event["data"])
         return "".join(buf)
 
+    @staticmethod
+    async def _build_sync_args(
+        conn: BaseConnector,
+        tool_name: str,
+        query: str | None,
+        max_results: int,
+    ) -> dict[str, Any]:
+        """Builds tool-schema-aware default arguments for `/sync/{connector_name}`."""
+        props: dict[str, Any] = {}
+        try:
+            tools = await conn.list_tools()
+            for t in tools or []:
+                if isinstance(t, dict) and t.get("name") == tool_name:
+                    schema = t.get("inputSchema") or t.get("parameters") or {}
+                    if isinstance(schema, dict) and isinstance(schema.get("properties"), dict):
+                        props = schema["properties"]
+                    break
+        except Exception as exc:
+            logger.debug("Could not inspect tool schema for '%s.%s': %s", conn.name, tool_name, exc)
+
+        args: dict[str, Any] = {}
+        if props:
+            if query:
+                if "url" in props and "query" not in props:
+                    args["url"] = query
+                elif "subpath" in props and "query" not in props:
+                    args["subpath"] = query
+                elif "path" in props and "query" not in props:
+                    args["path"] = query
+                else:
+                    args["query"] = query
+            elif conn.name == "gmail" and "query" in props:
+                args["query"] = "label:INBOX"
+            if "max_results" in props:
+                args["max_results"] = max_results
+            return args
+
+        if query:
+            args["query"] = query
+        elif conn.name == "gmail":
+            args["query"] = "label:INBOX"
+        if conn.name != "web_fetch":
+            args["max_results"] = max_results
+        return args
+
     @property
     def fastapi_app(self) -> FastAPI:
         """Builds and returns the configured FastAPI server."""
@@ -1093,11 +1352,18 @@ class BaseApp:
             lifespan=lifespan,
         )
 
-        resolved_origins = app_ref.cors_origins if app_ref.cors_origins is not None else ["*"]
-        allow_creds = app_ref.cors_origins is not None and "*" not in resolved_origins
+        if app_ref.cors_origins is None:
+            resolved_origins = list(DEFAULT_CORS_ORIGINS)
+            origin_regex: str | None = DEFAULT_CORS_ORIGIN_REGEX
+            allow_creds = False
+        else:
+            resolved_origins = list(app_ref.cors_origins)
+            origin_regex = None
+            allow_creds = "*" not in resolved_origins
         api.add_middleware(
             CORSMiddleware,
             allow_origins=resolved_origins,
+            allow_origin_regex=origin_regex,
             allow_credentials=allow_creds,
             allow_methods=["*"],
             allow_headers=["*"],
@@ -1160,9 +1426,12 @@ class BaseApp:
 
         @api.get("/sessions/{session_id}", tags=["Sessions"], dependencies=auth_deps)
         def get_session_route(session_id: str):
-            if session_id not in app_ref._sessions:
-                raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
-            return {"session_id": session_id, "messages": app_ref.get_session(session_id)}
+            with app_ref._session_lock:
+                if session_id not in app_ref._sessions:
+                    raise HTTPException(
+                        status_code=404, detail=f"Session '{session_id}' not found."
+                    )
+                return {"session_id": session_id, "messages": app_ref.get_session(session_id)}
 
         @api.delete("/sessions/{session_id}", tags=["Sessions"], dependencies=auth_deps)
         def delete_session_route(session_id: str):
@@ -1188,11 +1457,11 @@ class BaseApp:
         def list_sync_servers():
             return _servers_payload()
 
-        @api.get("/connectors", tags=["Sync"])
+        @api.get("/connectors", tags=["Sync"], dependencies=auth_deps)
         def list_servers():
             return _servers_payload()
 
-        @api.get("/connectors/{name}/tools", tags=["Sync"])
+        @api.get("/connectors/{name}/tools", tags=["Sync"], dependencies=auth_deps)
         async def connector_tools_route(name: str):
             conn = app_ref.get_connector(name)
             if not conn:
@@ -1202,7 +1471,8 @@ class BaseApp:
 
         @api.get("/sync/status", tags=["Sync"], dependencies=auth_deps)
         def sync_status():
-            return app_ref.sync_state
+            with app_ref._sync_state_lock:
+                return dict(app_ref.sync_state)
 
         @api.post("/sync/{connector_name}", tags=["Sync"], dependencies=auth_deps)
         async def sync_endpoint(
@@ -1218,33 +1488,48 @@ class BaseApp:
 
             tool = req.tool_name or conn.default_tool
             if req.arguments:
-                args = req.arguments
-            elif req.query:
-                args = {"query": req.query, "max_results": req.max_results}
-            elif connector_name == "gmail":
-                args = {"query": "label:INBOX", "max_results": req.max_results}
+                args = dict(req.arguments)
             else:
-                args = {"max_results": req.max_results}
+                args = await app_ref._build_sync_args(
+                    conn=conn,
+                    tool_name=tool,
+                    query=req.query,
+                    max_results=req.max_results,
+                )
+
+            sync_lock = app_ref._sync_locks.setdefault(connector_name, asyncio.Lock())
 
             async def _bg_task():
-                app_ref.sync_state["is_syncing"] = True
-                app_ref.sync_state["source"] = connector_name
-                app_ref.sync_state["error"] = None
-                app_ref.sync_state["progress"] = f"Syncing {connector_name}..."
-                try:
-                    await app_ref.execute_tool_and_index(
-                        connector_name=connector_name,
-                        tool_name=tool,
-                        arguments=args,
-                        extract_graph=req.extract_graph,
-                    )
-                    app_ref.sync_state["progress"] = "Sync completed successfully."
-                    app_ref.sync_state["last_synced_at"] = datetime.now(timezone.utc).isoformat()
-                except Exception as err:
-                    app_ref.sync_state["error"] = str(err)
-                    app_ref.sync_state["progress"] = "Sync failed."
-                finally:
-                    app_ref.sync_state["is_syncing"] = False
+                async with sync_lock:
+                    with app_ref._sync_state_lock:
+                        app_ref._active_sync_count += 1
+                        app_ref.sync_state["is_syncing"] = True
+                        app_ref.sync_state["source"] = connector_name
+                        app_ref.sync_state["error"] = None
+                        app_ref.sync_state["progress"] = f"Syncing {connector_name}..."
+                    try:
+                        await app_ref.execute_tool_and_index(
+                            connector_name=connector_name,
+                            tool_name=tool,
+                            arguments=args,
+                            extract_graph=req.extract_graph,
+                        )
+                        with app_ref._sync_state_lock:
+                            app_ref.sync_state["progress"] = "Sync completed successfully."
+                            app_ref.sync_state["last_synced_at"] = (
+                                datetime.now(timezone.utc).isoformat()
+                            )
+                    except Exception as err:
+                        with app_ref._sync_state_lock:
+                            app_ref.sync_state["error"] = str(err)
+                            app_ref.sync_state["progress"] = "Sync failed."
+                    finally:
+                        with app_ref._sync_state_lock:
+                            app_ref._active_sync_count = max(
+                                0, app_ref._active_sync_count - 1
+                            )
+                            if app_ref._active_sync_count == 0:
+                                app_ref.sync_state["is_syncing"] = False
 
             background_tasks.add_task(_bg_task)
             return {
@@ -1286,9 +1571,27 @@ class BaseApp:
 
         @api.post("/auth/gmail/upload-credentials", tags=["Auth"], dependencies=auth_deps)
         async def upload_creds(file: UploadFile = File(...)):
-            content = await file.read()
+            chunks: list[bytes] = []
+            total_bytes = 0
+            chunk_size = 64 * 1024
+            while True:
+                piece = await file.read(chunk_size)
+                if not piece:
+                    break
+                total_bytes += len(piece)
+                if total_bytes > DEFAULT_MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Credentials file exceeds maximum allowed size "
+                            f"({DEFAULT_MAX_UPLOAD_BYTES // 1024} KiB)."
+                        ),
+                    )
+                chunks.append(piece)
+            content = b"".join(chunks)
+
             gmail_conn = app_ref.get_connector("gmail")
-            if isinstance(gmail_conn, GmailConnector):
+            if gmail_conn is not None and hasattr(gmail_conn, "oauth"):
                 try:
                     saved_path = gmail_conn.oauth.save_credentials(content)
                 except (ValueError, json.JSONDecodeError) as err:
@@ -1297,22 +1600,47 @@ class BaseApp:
             return {"status": "error", "message": "Gmail connector not registered."}
 
         @api.post("/auth/gmail/login", tags=["Auth"], dependencies=auth_deps)
-        def login_gmail_route():
+        async def login_gmail_route():
             gmail_conn = app_ref.get_connector("gmail")
-            if isinstance(gmail_conn, GmailConnector):
-                creds = gmail_conn.oauth.authenticate()
-                return {"status": "success", "authenticated": creds.valid}
-            return {"status": "error", "message": "Gmail connector not registered."}
+            if gmail_conn is None or not hasattr(gmail_conn, "oauth"):
+                return {"status": "error", "message": "Gmail connector not registered."}
+
+            auth_fn = gmail_conn.oauth.authenticate
+
+            def _run_auth() -> Any:
+                try:
+                    sig = inspect.signature(auth_fn)
+                    if "timeout" in sig.parameters:
+                        return auth_fn(timeout=120)
+                except (TypeError, ValueError):
+                    pass
+                return auth_fn()
+
+            try:
+                creds = await asyncio.wait_for(asyncio.to_thread(_run_auth), timeout=120.0)
+                return {"status": "success", "authenticated": bool(getattr(creds, "valid", True))}
+            except FileNotFoundError as err:
+                raise HTTPException(status_code=400, detail=str(err)) from err
+            except ImportError as err:
+                raise HTTPException(
+                    status_code=501,
+                    detail=f"Google OAuth extras not installed: {err}",
+                ) from err
+            except (TimeoutError, asyncio.TimeoutError) as err:
+                raise HTTPException(
+                    status_code=504,
+                    detail="OAuth login timed out waiting for browser authorization.",
+                ) from err
 
         @api.post("/auth/gmail/disconnect", tags=["Auth"], dependencies=auth_deps)
         def disconnect_gmail_route():
             gmail_conn = app_ref.get_connector("gmail")
-            if isinstance(gmail_conn, GmailConnector):
+            if gmail_conn is not None and hasattr(gmail_conn, "oauth"):
                 gmail_conn.oauth.disconnect()
             return {"status": "disconnected"}
 
         # ---------------- Graph Routes ----------------
-        @api.get("/graph/data", tags=["Graph"])
+        @api.get("/graph/data", tags=["Graph"], dependencies=auth_deps)
         def graph_data_route():
             palette = {
                 "Person": "#a1a1aa",
@@ -1333,17 +1661,18 @@ class BaseApp:
                     },
                 }
 
-            if hasattr(app_ref.graph_store, "load"):
-                app_ref.graph_store.load()
-            payload = app_ref.graph_store.get_3d_payload()
-            stats = (
-                app_ref.graph_store.get_stats()
-                if hasattr(app_ref.graph_store, "get_stats")
-                else {
-                    "total_nodes": len(payload.get("nodes", [])),
-                    "total_edges": len(payload.get("links", [])),
-                }
-            )
+            with app_ref._graph_lock:
+                if hasattr(app_ref.graph_store, "load"):
+                    app_ref.graph_store.load()
+                payload = app_ref.graph_store.get_3d_payload()
+                stats = (
+                    app_ref.graph_store.get_stats()
+                    if hasattr(app_ref.graph_store, "get_stats")
+                    else {
+                        "total_nodes": len(payload.get("nodes", [])),
+                        "total_edges": len(payload.get("links", [])),
+                    }
+                )
             return {
                 "nodes": payload["nodes"],
                 "links": payload["links"],
@@ -1354,7 +1683,12 @@ class BaseApp:
                 },
             }
 
-        @api.get("/graph/export", response_class=HTMLResponse, tags=["Graph"])
+        @api.get(
+            "/graph/export",
+            response_class=HTMLResponse,
+            tags=["Graph"],
+            dependencies=auth_deps,
+        )
         def graph_export_route():
             if app_ref.graph_store is None:
                 return HTMLResponse(
@@ -1365,25 +1699,30 @@ class BaseApp:
                         "</body></html>"
                     )
                 )
-            html_content = GraphExporter.render_html(app_ref.graph_store)
+            from synapse.storage.graph_exporter import GraphExporter
+
+            with app_ref._graph_lock:
+                html_content = GraphExporter.render_html(app_ref.graph_store)
             try:
                 if app_ref.data_dir.exists():
                     export_path = app_ref.data_dir / "graph_preview.html"
                     export_path.write_text(html_content, encoding="utf-8")
-            except Exception:
-                pass  # nosec B110
+            except Exception as exc:
+                logger.debug("Failed to cache graph_preview.html: %s", exc)
             return HTMLResponse(content=html_content)
 
         # ---------------- MCP Export Route ----------------
-        @api.get("/mcp/export", tags=["MCP"])
+        @api.get("/mcp/export", tags=["MCP"], dependencies=auth_deps)
         def mcp_export_route():
+            from synapse.export.mcp_exporter import MCPExporter
+
             return {
                 "mcpServers": MCPExporter.to_claude_desktop_config(app_ref)["mcpServers"],
                 "tools": MCPExporter.to_tools_list(app_ref),
             }
 
         # ---------------- Inspector Dashboard Route ----------------
-        @api.get("/info", tags=["Inspector"])
+        @api.get("/info", tags=["Inspector"], dependencies=auth_deps)
         def app_info():
             provider = type(app_ref.model).__name__.replace("Model", "")
             m_name = getattr(app_ref.model, "model_name", "Unknown")
@@ -1397,29 +1736,34 @@ class BaseApp:
                 "skills_count": len(app_ref._skills),
                 "resources_count": len(app_ref._resources),
                 "auth_required": bool(app_ref.api_key),
+                "turbo": _get_accel_status(),
             }
 
         @api.get("/", response_class=HTMLResponse, tags=["Inspector"])
         @api.get("/inspector", response_class=HTMLResponse, tags=["Inspector"])
         def inspector_dashboard():
+            from synapse.inspector.template import render_inspector_html
+
             provider = type(app_ref.model).__name__.replace("Model", "")
             m_name = getattr(app_ref.model, "model_name", "Unknown")
             model_display = f"{provider} ({m_name})"
             return HTMLResponse(content=render_inspector_html(model_display=model_display))
 
         # ---------------- Skills & Resources Routes ----------------
-        @api.get("/skills", tags=["Skills"])
+        @api.get("/skills", tags=["Skills"], dependencies=auth_deps)
         def list_skills_route():
             return {"skills": [s.to_dict() for s in app_ref.list_skills()]}
 
-        @api.get("/resources", tags=["Resources"])
+        @api.get("/resources", tags=["Resources"], dependencies=auth_deps)
         def list_resources_route():
             return {"resources": [r.to_dict() for r in app_ref.list_resources()]}
 
-        # ---------------- Static Previews (Allowlisted Safe Extensions Only) ----------------
-        allowed_preview_suffixes = {".html", ".htm", ".png", ".jpg", ".jpeg", ".svg", ".css", ".js"}
+        # ---------------- Static Previews (Sandboxed Active Content) ----------------
+        sandboxed_preview_suffixes = {".html", ".htm", ".svg", ".js"}
+        inline_preview_suffixes = {".png", ".jpg", ".jpeg", ".css"}
+        allowed_preview_suffixes = sandboxed_preview_suffixes | inline_preview_suffixes
 
-        @api.get("/preview/{file_path:path}", tags=["System"])
+        @api.get("/preview/{file_path:path}", tags=["System"], dependencies=auth_deps)
         def safe_preview_file(file_path: str):
             base_dir = app_ref.data_dir.resolve()
             if not base_dir.exists():
@@ -1427,9 +1771,20 @@ class BaseApp:
             target = (base_dir / (file_path or "graph_preview.html")).resolve()
             if not target.is_relative_to(base_dir) or not target.is_file():
                 raise HTTPException(status_code=404, detail="Preview file not found.")
-            if target.suffix.lower() not in allowed_preview_suffixes:
+            suffix = target.suffix.lower()
+            if suffix not in allowed_preview_suffixes:
                 raise HTTPException(status_code=403, detail="File type is not permitted via /preview.")
-            return FileResponse(target)
+            if suffix in sandboxed_preview_suffixes:
+                safe_fname = target.name.replace('"', "_")
+                return FileResponse(
+                    target,
+                    headers={
+                        "Content-Security-Policy": "sandbox; default-src 'none'",
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Disposition": f'attachment; filename="{safe_fname}"',
+                    },
+                )
+            return FileResponse(target, headers={"X-Content-Type-Options": "nosniff"})
 
         @api.get("/health", tags=["System"])
         async def health_probe():
@@ -1466,12 +1821,13 @@ class BaseApp:
             g_count = 0
             if app_ref.graph_store is not None:
                 try:
-                    if hasattr(app_ref.graph_store, "graph"):
-                        g_count = app_ref.graph_store.graph.number_of_nodes()
-                    elif hasattr(app_ref.graph_store, "count_nodes"):
-                        g_count = app_ref.graph_store.count_nodes()
-                    else:
-                        g_count = len(app_ref.graph_store.get_3d_payload().get("nodes", []))
+                    with app_ref._graph_lock:
+                        if hasattr(app_ref.graph_store, "graph"):
+                            g_count = app_ref.graph_store.graph.number_of_nodes()
+                        elif hasattr(app_ref.graph_store, "count_nodes"):
+                            g_count = app_ref.graph_store.count_nodes()
+                        else:
+                            g_count = len(app_ref.graph_store.get_3d_payload().get("nodes", []))
                 except Exception:
                     g_count = 0
 
@@ -1482,15 +1838,19 @@ class BaseApp:
                 db_cls = type(db_obj).__name__.lower()
                 if "qdrant" in db_cls:
                     vector_backend_key = "qdrant"
+                    storage_status = "ready"
                 elif "pgvector" in db_cls:
                     vector_backend_key = "pgvector"
+                    storage_status = "ready"
                 elif "inmemory" in db_cls:
                     vector_backend_key = "in_memory"
-                storage_status = (
-                    "ready"
-                    if (chroma_path.exists() or hasattr(app_ref.vector_store, "database"))
-                    else "initialized"
-                )
+                    storage_status = "ready"
+                else:
+                    storage_status = (
+                        "ready"
+                        if (chroma_path.exists() or getattr(db_obj, "client", None) is not None)
+                        else "initialized"
+                    )
 
             services_dict: dict[str, str] = {
                 provider_type: model_status,
@@ -1523,6 +1883,7 @@ class BaseApp:
                 ],
                 "vector_items": v_count,
                 "graph_nodes": g_count,
+                "turbo": _get_accel_status(),
             }
 
         self._fastapi_app = api
@@ -1537,31 +1898,45 @@ class BaseApp:
         """Alias property for `fastapi_app`."""
         return self.fastapi_app
 
-    async def aclose(self) -> None:
-        """Asynchronously cleans up model, connector, vector database, and graph store resources."""
-        if hasattr(self.model, "close") and callable(self.model.close):
-            try:
-                await self.model.close()
-            except Exception:
-                pass  # nosec B110
-        for conn in self._connectors.values():
-            aclose_fn = getattr(conn, "aclose", None)
-            if callable(aclose_fn):
+    @staticmethod
+    async def _close_resource(
+        obj: Any,
+        seen_ids: set[int],
+        method_order: tuple[str, ...] = ("aclose", "close"),
+    ) -> None:
+        if obj is None or id(obj) in seen_ids:
+            return
+        seen_ids.add(id(obj))
+        for method_name in method_order:
+            fn = getattr(obj, method_name, None)
+            if callable(fn):
                 try:
-                    res = aclose_fn()
+                    res = fn()
                     if inspect.isawaitable(res):
                         await res
-                except Exception:
-                    pass  # nosec B110
-        if (
-            self.graph_store is not None
-            and hasattr(self.graph_store, "driver")
-            and self.graph_store.driver
-        ):
-            try:
-                self.graph_store.driver.close()
-            except Exception:
-                pass  # nosec B110
+                    return
+                except Exception as exc:
+                    logger.debug("Error closing %s via %s: %s", type(obj).__name__, method_name, exc)
+
+    async def aclose(self) -> None:
+        """Asynchronously cleans up model, connector, vector database, and graph store resources."""
+        seen_ids: set[int] = set()
+        await self._close_resource(self.model, seen_ids, method_order=("close", "aclose"))
+
+        for conn in self._connectors.values():
+            await self._close_resource(conn, seen_ids)
+
+        if self.vector_store is not None:
+            db_obj = getattr(self.vector_store, "database", None)
+            client_obj = getattr(db_obj, "client", None) if db_obj is not None else None
+            await self._close_resource(self.vector_store, seen_ids)
+            await self._close_resource(db_obj, seen_ids)
+            await self._close_resource(client_obj, seen_ids, method_order=("close", "aclose"))
+
+        if self.graph_store is not None:
+            driver_obj = getattr(self.graph_store, "driver", None)
+            await self._close_resource(self.graph_store, seen_ids)
+            await self._close_resource(driver_obj, seen_ids, method_order=("close", "aclose"))
 
     def close(self) -> None:
         """Synchronously closes all application resources."""
@@ -1571,8 +1946,8 @@ class BaseApp:
                 loop.create_task(self.aclose())
             except RuntimeError:
                 asyncio.run(self.aclose())
-        except Exception:
-            pass  # nosec B110
+        except Exception as exc:
+            logger.debug("Error during synchronous BaseApp.close(): %s", exc)
 
     def to_mcp_server(self, name: str | None = None) -> Any:
         """Converts all registered connectors into an official MCP Server instance."""
@@ -1592,6 +1967,8 @@ class BaseApp:
         reload: bool = False,
     ) -> None:
         """Launches the Synapse server and interactive web inspector."""
+        import uvicorn
+
         print(f"\n🚀 Synapse [{self.name}] online at http://{host}:{port}")
         print(f"📊 Interactive Inspector: http://{host}:{port}/inspector")
         print(f"📖 OpenAPI Docs: http://{host}:{port}/docs\n")

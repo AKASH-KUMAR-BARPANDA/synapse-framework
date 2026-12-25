@@ -1382,12 +1382,14 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
 
     function formatInlineMarkdown(rawLine) {
       const placeholders = [];
-      let text = String(rawLine ?? '');
+      let text = String(rawLine ?? '').replace(/\u0000/g, '');
+      const phPrefix = '\u0000PH_';
+      const phSuffix = '\u0000';
 
       text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
         const idx = placeholders.length;
         placeholders.push('<code class="inline-code">' + escapeHtml(code) + '</code>');
-        return '@@PH_' + idx + '@@';
+        return phPrefix + idx + phSuffix;
       });
 
       text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, url) => {
@@ -1399,13 +1401,13 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
         } else {
           placeholders.push(escapeHtml(label));
         }
-        return '@@PH_' + idx + '@@';
+        return phPrefix + idx + phSuffix;
       });
 
       let escaped = escapeHtml(text);
       escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       escaped = escaped.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-      return escaped.replace(/@@PH_(\d+)@@/g, (_m, idxStr) => placeholders[Number(idxStr)] || '');
+      return escaped.replace(/\u0000PH_(\d+)\u0000/g, (_m, idxStr) => placeholders[Number(idxStr)] || '');
     }
 
     function renderTextSegmentToFragment(segment) {
@@ -1538,6 +1540,24 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
       }
     }
 
+    async function loadAuthenticatedGraphFrame() {
+      const frame = document.getElementById('graph-iframe');
+      if (!frame) return;
+      if (!storedApiKey) {
+        frame.removeAttribute('srcdoc');
+        frame.src = '/graph/export?t=' + Date.now();
+        return;
+      }
+      try {
+        const res = await apiFetch('/graph/export?t=' + Date.now());
+        if (res.ok) {
+          const htmlText = await res.text();
+          frame.removeAttribute('src');
+          frame.srcdoc = htmlText;
+        }
+      } catch (_err) {}
+    }
+
     function switchTab(name, btnEl) {
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
@@ -1546,6 +1566,7 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
       if (target) target.classList.add('active');
       if (name === 'connectors') loadConnectors();
       if (name === 'skills') loadSkillsAndResources();
+      if (name === 'graph' && storedApiKey) loadAuthenticatedGraphFrame();
     }
 
     // ---------------- Telemetry & Health ----------------
@@ -1578,7 +1599,7 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
 
     async function loadAppInfo() {
       try {
-        const res = await fetch('/info');
+        const res = await apiFetch('/info');
         if (!res.ok) return;
         const data = await res.json();
         if (data.auth_required) {
@@ -2627,7 +2648,12 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
         } catch (_e) {}
         updateApiKeyButton();
         showApiKeyBar(false);
+        loadAppInfo();
         loadSessions();
+        const graphTab = document.getElementById('tab-graph');
+        if (graphTab && graphTab.classList.contains('active')) {
+          loadAuthenticatedGraphFrame();
+        }
       });
       document.getElementById('btn-clear-api-key').addEventListener('click', () => {
         storedApiKey = '';
@@ -2636,10 +2662,7 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
         showApiKeyBar(false);
       });
       document.getElementById('btn-refresh-graph').addEventListener('click', () => {
-        const frame = document.getElementById('graph-iframe');
-        if (frame) {
-          frame.src = '/graph/export?t=' + Date.now();
-        }
+        loadAuthenticatedGraphFrame();
       });
     });
   </script>

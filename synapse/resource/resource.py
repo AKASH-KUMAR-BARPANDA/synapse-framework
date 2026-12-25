@@ -14,7 +14,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from langchain_core.documents import Document
+try:
+    from synapse.types import Document
+except ImportError:
+    from langchain_core.documents import Document  # type: ignore[assignment,no-redef]
 
 from synapse.rag.chunker import DocumentChunker
 
@@ -91,7 +94,10 @@ async def _await_value(awaitable: Any) -> Any:
     return await awaitable
 
 
-def _resolve_maybe_async(value: Any) -> Any:
+def _resolve_maybe_async(
+    value: Any,
+    executor: concurrent.futures.ThreadPoolExecutor | None = None,
+) -> Any:
     """Resolves a value that may be synchronous or awaitable."""
     if not inspect.isawaitable(value):
         return value
@@ -100,8 +106,10 @@ def _resolve_maybe_async(value: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+    if executor is not None:
         return executor.submit(asyncio.run, coro).result()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as local_executor:
+        return local_executor.submit(asyncio.run, coro).result()
 
 
 def _chunk_content_hash(doc: Document) -> str:
@@ -304,10 +312,28 @@ class Resource:
             raise FileNotFoundError(f"Resource path does not exist: {resolved}")
 
         if resolved.is_dir():
-            # Ingest all supported files in directory
-            extensions = {".md", ".txt", ".json", ".csv", ".py", ".html", ".log", ".yaml", ".yml"}
+            # Ingest all supported files in directory without following escaping symlinks
+            extensions = {
+                ".md",
+                ".txt",
+                ".json",
+                ".csv",
+                ".pdf",
+                ".py",
+                ".html",
+                ".log",
+                ".yaml",
+                ".yml",
+            }
             for child in sorted(resolved.rglob("*")):
-                if child.is_file() and child.suffix.lower() in extensions:
+                if not child.is_file():
+                    continue
+                try:
+                    if not child.resolve().is_relative_to(resolved):
+                        continue
+                except OSError:
+                    continue
+                if child.suffix.lower() in extensions:
                     self._ingest_file(child, extra_metadata)
             return
 
@@ -325,10 +351,11 @@ class Resource:
 
                 reader = PdfReader(str(file_path))
                 content = "\n\n".join(page.extract_text() or "" for page in reader.pages).strip()
-            except ImportError:
+            except ImportError as exc:
                 raise ImportError(
-                    f"Cannot read PDF '{file_path.name}': install 'pypdf' to ingest PDF files."
-                )
+                    f"Cannot read PDF '{file_path.name}': install 'pypdf' "
+                    "(e.g. pip install 'synapse-framework[pdf]') to ingest PDF files."
+                ) from exc
         elif suffix == ".csv":
             content = _format_csv_content(file_path)
         elif suffix == ".json":
@@ -443,44 +470,58 @@ class Resource:
         chunks: list[Document],
     ) -> None:
         """Extracts relational triples from chunks via `model.extract_triples`."""
-        for chunk in chunks:
-            text = chunk.page_content.strip()
-            if not text:
-                continue
-            try:
-                triples = _resolve_maybe_async(model.extract_triples(text))
-            except Exception as exc:
-                logger.debug("Triple extraction failed for chunk: %s", exc)
-                triples = None
-            if not triples:
-                continue
-            for triple in triples:
-                if isinstance(triple, dict):
-                    src = str(triple.get("source", "")).strip()
-                    rel = str(triple.get("relation", "RELATED_TO")).strip() or "RELATED_TO"
-                    tgt = str(triple.get("target", "")).strip()
-                    src_type = str(triple.get("source_type", "Default"))
-                    tgt_type = str(triple.get("target_type", "Default"))
-                    if src and tgt and hasattr(graph_store, "add_relation"):
-                        graph_store.add_relation(
-                            source=src,
-                            relation=rel,
-                            target=tgt,
-                            source_type=src_type,
-                            target_type=tgt_type,
-                            auto_save=False,
-                        )
-                elif isinstance(triple, (tuple, list)) and len(triple) >= 3:
-                    src = str(triple[0]).strip()
-                    rel = str(triple[1]).strip() or "RELATED_TO"
-                    tgt = str(triple[2]).strip()
-                    if src and tgt and hasattr(graph_store, "add_relation"):
-                        graph_store.add_relation(
-                            source=src,
-                            relation=rel,
-                            target=tgt,
-                            auto_save=False,
-                        )
+        in_running_loop = False
+        try:
+            asyncio.get_running_loop()
+            in_running_loop = True
+        except RuntimeError:
+            in_running_loop = False
+
+        executor: concurrent.futures.ThreadPoolExecutor | None = (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) if in_running_loop else None
+        )
+        try:
+            for chunk in chunks:
+                text = chunk.page_content.strip()
+                if not text:
+                    continue
+                try:
+                    triples = _resolve_maybe_async(model.extract_triples(text), executor=executor)
+                except Exception as exc:
+                    logger.debug("Triple extraction failed for chunk: %s", exc)
+                    triples = None
+                if not triples:
+                    continue
+                for triple in triples:
+                    if isinstance(triple, dict):
+                        src = str(triple.get("source", "")).strip()
+                        rel = str(triple.get("relation", "RELATED_TO")).strip() or "RELATED_TO"
+                        tgt = str(triple.get("target", "")).strip()
+                        src_type = str(triple.get("source_type", "Default"))
+                        tgt_type = str(triple.get("target_type", "Default"))
+                        if src and tgt and hasattr(graph_store, "add_relation"):
+                            graph_store.add_relation(
+                                source=src,
+                                relation=rel,
+                                target=tgt,
+                                source_type=src_type,
+                                target_type=tgt_type,
+                                auto_save=False,
+                            )
+                    elif isinstance(triple, (tuple, list)) and len(triple) >= 3:
+                        src = str(triple[0]).strip()
+                        rel = str(triple[1]).strip() or "RELATED_TO"
+                        tgt = str(triple[2]).strip()
+                        if src and tgt and hasattr(graph_store, "add_relation"):
+                            graph_store.add_relation(
+                                source=src,
+                                relation=rel,
+                                target=tgt,
+                                auto_save=False,
+                            )
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=True)
 
     def index_into(
         self,

@@ -5,27 +5,29 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import importlib.util
+import logging
 import os
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 
-from synapse.app import BaseApp
 from synapse.config import DEFAULT_OLLAMA_BASE_URL
-from synapse.connectors.gmail import GmailConnector
-from synapse.connectors.notion import NotionConnector
-from synapse.export.mcp_exporter import MCPExporter
-from synapse.models.ollama import OllamaModel
+
+logger = logging.getLogger(__name__)
 
 _OPTIONAL_PACKAGES: tuple[tuple[str, str, str], ...] = (
+    ("chromadb", "chromadb", "chromadb"),
+    ("fastembed", "fastembed", "fastembed"),
     ("qdrant-client", "qdrant_client", "qdrant-client"),
     ("mlflow", "mlflow", "mlflow"),
     ("pypdf", "pypdf", "pypdf"),
     ("neo4j", "neo4j", "neo4j"),
     ("yaml", "yaml", "PyYAML"),
+    ("synapse-turbo", "synapse_turbo", "synapse-turbo"),
 )
 
 _API_KEYS: tuple[str, ...] = (
@@ -115,21 +117,38 @@ def _resolve_oauth_paths(data_path: Path) -> tuple[Path, Path]:
     return creds_path, token_path
 
 
-def build_default_app(data_dir: str = "data") -> BaseApp:
-    """Constructs the default CLI Synapse application instance."""
+def build_default_app(data_dir: str = "data") -> Any:
+    """Constructs the default CLI Synapse application instance with lazy optional connectors."""
+    from synapse.app import BaseApp
+    from synapse.connectors.notion import NotionConnector
+    from synapse.models.ollama import OllamaModel
+
     data_path = Path(data_dir)
     credentials_path, token_path = _resolve_oauth_paths(data_path)
+    connectors_list: list[Any] = []
+    try:
+        from synapse.connectors.gmail import GmailConnector
+
+        connectors_list.append(
+            GmailConnector(
+                credentials_path=credentials_path,
+                token_path=token_path,
+            )
+        )
+    except ImportError as exc:
+        logger.warning(
+            "GmailConnector unavailable (%s). Install Google extras with: "
+            "pip install 'synapse-framework[google]'",
+            exc,
+        )
+
+    connectors_list.append(NotionConnector())
+
     return BaseApp(
         title="Synapse AI",
         data_dir=data_path,
         model=OllamaModel(),
-        connectors=[
-            GmailConnector(
-                credentials_path=credentials_path,
-                token_path=token_path,
-            ),
-            NotionConnector(),
-        ],
+        connectors=connectors_list,
         persistent_storage=True,
         Visualize_graph=True,
     )
@@ -149,6 +168,33 @@ def _check_optional_packages() -> list[str]:
         except importlib.metadata.PackageNotFoundError:
             lines.append(f"  [ok]      {display_name} (installed)")
     return lines
+
+
+def _check_turbo() -> str:
+    """Checks whether the optional `synapse-turbo` native Rust accelerator is active."""
+    try:
+        from synapse._accel import accel_status
+
+        status = accel_status()
+        if status.get("turbo_enabled") or status.get("active"):
+            ver = status.get("turbo_version") or status.get("version") or "installed"
+            return f"  [ok]      synapse-turbo active (version {ver})"
+        if status.get("turbo_available") or status.get("available"):
+            return "  [info]    synapse-turbo installed (disabled via SYNAPSE_TURBO env)"
+        return (
+            "  [info]    pure-Python mode (optional Rust speedup: "
+            "pip install 'synapse-framework[turbo]')"
+        )
+    except ImportError:
+        spec = importlib.util.find_spec("synapse_turbo")
+        if spec is not None:
+            return "  [ok]      synapse_turbo extension importable"
+        return (
+            "  [info]    pure-Python mode (optional Rust speedup: "
+            "pip install 'synapse-framework[turbo]')"
+        )
+    except Exception as exc:
+        return f"  [warn]    synapse-turbo check failed ({type(exc).__name__}: {exc})"
 
 
 def _check_ollama() -> str:
@@ -224,6 +270,9 @@ def run_doctor(data_dir: str = "data") -> int:
     print("Optional Packages:")
     for line in _check_optional_packages():
         print(line)
+
+    print("Turbo Engine:")
+    print(_check_turbo())
 
     print("Ollama:")
     print(_check_ollama())
@@ -365,6 +414,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if subcmd == "export":
+        from synapse.export.mcp_exporter import MCPExporter
+
         app = build_default_app(data_dir=args.data_dir)
         cfg_path = MCPExporter.save_claude_desktop_config(app, filepath=args.output)
         print(f"✓ Claude Desktop config saved to: {cfg_path}")

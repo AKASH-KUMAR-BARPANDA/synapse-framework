@@ -18,22 +18,27 @@ Clean, modular package organization:
 
 from __future__ import annotations
 
-from synapse import connectors
-from synapse import database
-from synapse import embeddings
-from synapse import export
-from synapse import graph
-from synapse import models
-from synapse import oauth
-from synapse import rag
-from synapse import resource
-from synapse import skills
-from synapse import storage
-from synapse import telemetry
-from synapse import telemetry as mlflow
-from synapse.app import BaseApp, SynapseApp
+import importlib
+from typing import Any
 
 __version__ = "0.2.7"
+
+_LAZY_SUBMODULES: dict[str, str] = {
+    "connectors": "synapse.connectors",
+    "database": "synapse.database",
+    "embeddings": "synapse.embeddings",
+    "export": "synapse.export",
+    "graph": "synapse.graph",
+    "mlflow": "synapse.telemetry",
+    "models": "synapse.models",
+    "oauth": "synapse.oauth",
+    "rag": "synapse.rag",
+    "resource": "synapse.resource",
+    "resources": "synapse.resources",
+    "skills": "synapse.skills",
+    "storage": "synapse.storage",
+    "telemetry": "synapse.telemetry",
+}
 
 __all__ = [
     "BaseApp",
@@ -53,3 +58,21 @@ __all__ = [
     "storage",
     "telemetry",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("BaseApp", "SynapseApp"):
+        app_mod = importlib.import_module("synapse.app")
+        val = getattr(app_mod, name)
+        globals()[name] = val
+        return val
+    target = _LAZY_SUBMODULES.get(name)
+    if target is not None:
+        mod = importlib.import_module(target)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module 'synapse' has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
