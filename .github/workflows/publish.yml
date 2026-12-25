@@ -6,8 +6,33 @@ on:
   workflow_dispatch:
 
 jobs:
+  verify:
+    name: Verify Lean Package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dev tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev]"
+
+      - name: Run Ruff & Bandit checks
+        run: |
+          ruff check synapse/ tests/
+          bandit -r synapse
+
   pypi-publish:
-    name: Build & Publish to PyPI
+    name: Build & Publish Pure-Python Package to PyPI
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       id-token: write  # Mandatory for PyPI Trusted Publishing
@@ -16,25 +41,23 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install build tools
         run: |
           python -m pip install --upgrade pip
           pip install build twine
 
-      - name: Build sdist and wheel
-        run: |
-          python -m build
+      - name: Build pure-Python sdist and wheel
+        run: python -m build
 
       - name: Check package metadata
-        run: |
-          twine check dist/*
+        run: twine check dist/*
 
-      - name: Publish package distributions to PyPI
+      - name: Publish synapse-framework to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
