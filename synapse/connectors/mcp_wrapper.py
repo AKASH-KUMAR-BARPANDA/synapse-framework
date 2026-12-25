@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import sys
 from collections.abc import Awaitable, Callable
@@ -55,6 +56,38 @@ except ImportError:
     _MCP_ERROR_CLS = None
 
 from synapse.connectors.base import BaseConnector
+
+logger = logging.getLogger("synapse.connectors.mcp")
+
+_SAFE_SUBPROCESS_ENV_KEYS: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "UV_CACHE_DIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "PYTHONPATH",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "HF_HUB_DISABLE_PROGRESS_BARS",
+    "TOKENIZERS_PARALLELISM",
+)
 
 _VALID_TRANSPORTS = {"stdio", "sse", "streamable-http"}
 
@@ -161,7 +194,10 @@ class MCPConnector(BaseConnector):
         self._sessions: dict[asyncio.AbstractEventLoop, _LoopSession] = {}
         self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 
-        merged_env = os.environ.copy()
+        # Sanitized environment allowlist so host API keys/secrets are never leaked
+        merged_env: dict[str, str] = {
+            k: os.environ[k] for k in _SAFE_SUBPROCESS_ENV_KEYS if k in os.environ
+        }
         if script_path:
             script_abs = Path(script_path).resolve()
             existing_pp = merged_env.get("PYTHONPATH", "")
@@ -199,7 +235,12 @@ class MCPConnector(BaseConnector):
     def _prune_closed_loops(self) -> None:
         """Discards session and lock entries whose event loops have already closed."""
         for lp in [k for k in self._sessions if k.is_closed()]:
-            self._sessions.pop(lp, None)
+            entry = self._sessions.pop(lp, None)
+            if entry is not None:
+                try:
+                    entry.stop_event.set()
+                except Exception:
+                    pass  # nosec B110
         for lp in [k for k in self._locks if k.is_closed()]:
             self._locks.pop(lp, None)
 
@@ -354,6 +395,8 @@ class MCPConnector(BaseConnector):
             entry = self._sessions.get(loop)
             if entry is not None and entry.session is bad_session:
                 self._sessions.pop(loop, None)
+                if self._tools_cache is not self.static_tools:
+                    self._tools_cache = None
                 await self._close_entry(entry)
 
     async def _execute_with_reconnect(
@@ -383,14 +426,23 @@ class MCPConnector(BaseConnector):
 
         for lp, entry in entries:
             if lp.is_closed():
+                try:
+                    entry.stop_event.set()
+                except Exception:
+                    pass  # nosec B110
                 continue
             if current_loop is not None and lp is current_loop:
                 await self._close_entry(entry)
-            else:
+            elif lp.is_running():
                 try:
                     lp.call_soon_threadsafe(entry.stop_event.set)
                 except RuntimeError:
                     pass
+            else:
+                try:
+                    entry.stop_event.set()
+                except Exception:
+                    pass  # nosec B110
 
     async def __aenter__(self) -> MCPConnector:
         return self
@@ -398,9 +450,18 @@ class MCPConnector(BaseConnector):
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         await self.aclose()
 
-    async def list_tools(self) -> list[dict[str, Any]]:
+    def invalidate_tools_cache(self) -> None:
+        """Clears cached discovered tool schemas so the next list_tools() re-queries."""
+        self._tools_cache = self.static_tools if self.static_tools else None
+
+    async def refresh_tools(self) -> list[dict[str, Any]]:
+        """Invalidates the tool schema cache and discovers tools fresh from the server."""
+        self._tools_cache = None
+        return await self.list_tools(force_refresh=True)
+
+    async def list_tools(self, force_refresh: bool = False) -> list[dict[str, Any]]:
         """Discovers tools exposed by the MCP server."""
-        if self._tools_cache:
+        if not force_refresh and self._tools_cache:
             return self._tools_cache
 
         if ClientSession is None:
@@ -431,8 +492,42 @@ class MCPConnector(BaseConnector):
             return discovered
         except ImportError:
             raise
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to list tools from MCP server '%s': %s", self.name, exc)
             return self.static_tools
+
+    @staticmethod
+    def _extract_content_item(content: Any) -> Any:
+        """Normalizes MCP tool response items (text, image, resource) to JSON-safe structures."""
+        c_type = getattr(content, "type", None)
+        if c_type == "image" or (hasattr(content, "data") and hasattr(content, "mimeType")):
+            return {
+                "type": "image",
+                "mime_type": getattr(content, "mimeType", "") or "",
+                "data": getattr(content, "data", "") or "",
+            }
+        if hasattr(content, "resource"):
+            res = content.resource
+            res_dict: dict[str, Any] = {
+                "type": "resource",
+                "uri": str(getattr(res, "uri", "") or ""),
+                "mime_type": getattr(res, "mimeType", None),
+            }
+            if hasattr(res, "text") and getattr(res, "text", None) is not None:
+                res_dict["text"] = res.text
+            elif hasattr(res, "blob") and getattr(res, "blob", None) is not None:
+                res_dict["blob"] = res.blob
+            return res_dict
+        if hasattr(content, "text"):
+            try:
+                return json.loads(content.text)
+            except (json.JSONDecodeError, TypeError):
+                return content.text
+        if hasattr(content, "model_dump"):
+            return content.model_dump(mode="json")
+        if isinstance(content, (dict, list, str, int, float, bool)) or content is None:
+            return content
+        return str(content)
 
     async def call_tool(
         self,
@@ -445,16 +540,10 @@ class MCPConnector(BaseConnector):
             lambda session: session.call_tool(name=tool_name, arguments=args)
         )
 
-        extracted_data: list[Any] = []
-        for content in getattr(result, "content", None) or []:
-            if hasattr(content, "text"):
-                try:
-                    parsed = json.loads(content.text)
-                    extracted_data.append(parsed)
-                except (json.JSONDecodeError, TypeError):
-                    extracted_data.append(content.text)
-            else:
-                extracted_data.append(content)
+        extracted_data: list[Any] = [
+            self._extract_content_item(content)
+            for content in (getattr(result, "content", None) or [])
+        ]
 
         if getattr(result, "isError", False):
             err_detail = (

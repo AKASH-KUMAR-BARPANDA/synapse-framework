@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import copy
 import inspect
 import json
 import os
 import re
 import sys
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -52,6 +55,71 @@ class MCPExporter:
             return []
         return [item for item in raw if isinstance(item, dict) and item.get("name")]
 
+    @classmethod
+    async def _discover_tool_defs_async(cls, conn: Any) -> list[dict[str, Any]]:
+        """Asynchronously discovers tool schemas from a connector if not already cached."""
+        cached = cls._get_cached_tool_defs(conn)
+        if cached:
+            return cached
+        list_fn = getattr(conn, "list_tools", None)
+        if not callable(list_fn):
+            return []
+        try:
+            res = list_fn()
+            if inspect.isawaitable(res):
+                res = await res
+            if isinstance(res, list):
+                return [item for item in res if isinstance(item, dict) and item.get("name")]
+        except Exception:
+            return []
+        return []
+
+    @classmethod
+    def _discover_tool_defs_sync(cls, conn: Any) -> list[dict[str, Any]]:
+        """Synchronously obtains tool schemas, awaiting async list_tools safely if needed."""
+        cached = cls._get_cached_tool_defs(conn)
+        if cached:
+            return cached
+        list_fn = getattr(conn, "list_tools", None)
+        if not callable(list_fn):
+            return []
+
+        is_authenticated_fn = getattr(conn, "is_authenticated", None)
+        if callable(is_authenticated_fn):
+            try:
+                if not is_authenticated_fn():
+                    return []
+            except Exception:
+                return []
+
+        async def _run_and_cleanup() -> list[dict[str, Any]]:
+            had_sessions = bool(getattr(conn, "_sessions", None))
+            try:
+                return await cls._discover_tool_defs_async(conn)
+            finally:
+                # Close temporary session created inside this ephemeral asyncio.run loop
+                if not had_sessions and getattr(conn, "_sessions", None):
+                    aclose_fn = getattr(conn, "aclose", None)
+                    if callable(aclose_fn):
+                        try:
+                            await aclose_fn()
+                        except Exception:
+                            pass  # nosec B110
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                return asyncio.run(_run_and_cleanup())
+            except Exception:
+                return []
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(asyncio.run, _run_and_cleanup()).result(timeout=5.0)
+        except Exception:
+            return []
+
     @staticmethod
     def _extract_tool_schema(tool_def: dict[str, Any]) -> dict[str, Any]:
         """Extracts a normalized JSON Schema object from a tool definition dict."""
@@ -78,7 +146,7 @@ class MCPExporter:
             if inspect.iscoroutinefunction(c_instance.call_tool):
                 res = await c_instance.call_tool(t_action, args)
             else:
-                res = c_instance.call_tool(t_action, args)
+                res = await asyncio.to_thread(c_instance.call_tool, t_action, args)
             if isinstance(res, (dict, list)):
                 return json.dumps(res, indent=2)
             return str(res)
@@ -118,7 +186,7 @@ class MCPExporter:
                     default = inspect.Parameter.empty
                     annotations[pname] = py_type
                 elif "default" in info:
-                    default = info["default"]
+                    default = copy.deepcopy(info["default"])
                     explicit_defaults.add(pname)
                     annotations[pname] = py_type
                 else:
@@ -188,7 +256,7 @@ class MCPExporter:
                         "inputSchema": schema,
                     })
             else:
-                cached_tools = cls._get_cached_tool_defs(conn)
+                cached_tools = cls._discover_tool_defs_sync(conn)
                 if cached_tools:
                     for t_def in cached_tools:
                         t_name = str(t_def["name"])
@@ -223,12 +291,40 @@ class MCPExporter:
         return tools_list
 
     @classmethod
+    async def acreate_mcp_server(
+        cls,
+        source: Any,
+        name: str | None = None,
+    ) -> Any:
+        """Async variant of create_mcp_server that awaits connector tool discovery first."""
+        connectors = cls._resolve_connectors(source)
+        discovered_by_id: dict[int, list[dict[str, Any]]] = {}
+        for conn in connectors:
+            raw_tools = (
+                getattr(conn, "tools", None)
+                or getattr(conn, "tools_dict", None)
+                or {}
+            )
+            if not (isinstance(raw_tools, dict) and raw_tools):
+                discovered_by_id[id(conn)] = await cls._discover_tool_defs_async(conn)
+        return cls._build_mcp_server(source, name=name, prediscovered=discovered_by_id)
+
+    @classmethod
     def create_mcp_server(
         cls,
         source: Any,
         name: str | None = None,
     ) -> Any:
         """Instantiates an official `mcp.server.mcpserver.MCPServer` wired with connector tools, prompts, and resources."""
+        return cls._build_mcp_server(source, name=name, prediscovered=None)
+
+    @classmethod
+    def _build_mcp_server(
+        cls,
+        source: Any,
+        name: str | None = None,
+        prediscovered: dict[int, list[dict[str, Any]]] | None = None,
+    ) -> Any:
         if MCPServer is None:
             raise ImportError(
                 "The 'mcp' package is required to create an MCP server. "
@@ -271,7 +367,10 @@ class MCPExporter:
                         server.add_tool(t_func, name=unique_alias, description=doc)
                         registered_tools.add(unique_alias)
             elif hasattr(conn, "call_tool"):
-                cached_tools = cls._get_cached_tool_defs(conn)
+                if prediscovered is not None and id(conn) in prediscovered:
+                    cached_tools = prediscovered[id(conn)]
+                else:
+                    cached_tools = cls._discover_tool_defs_sync(conn)
                 if cached_tools:
                     for t_def in cached_tools:
                         t_name = str(t_def["name"])
@@ -424,18 +523,52 @@ class MCPExporter:
             description="Semantic knowledge graph entities and relations snapshot",
         )
         def res_knowledge_graph() -> str:
-            if hasattr(source, "graph_store") and source.graph_store is not None:
-                g = getattr(source.graph_store, "graph", None)
-                if g is not None:
-                    nodes = list(g.nodes)
-                    edges = list(g.edges)
-                    sample_rel = [f"{u} -> {g[u][v].get('relation', 'REL')} -> {v}" for u, v in edges[:25]]
-                    return json.dumps({
-                        "total_nodes": len(nodes),
-                        "total_relations": len(edges),
-                        "sample_entities": [str(n) for n in nodes[:25]],
+            graph_store = getattr(source, "graph_store", None)
+            if graph_store is None:
+                return json.dumps({"status": "no_graph_store_configured"}, indent=2)
+
+            if hasattr(graph_store, "get_3d_payload"):
+                payload = graph_store.get_3d_payload() or {}
+                stats = (
+                    graph_store.get_stats()
+                    if hasattr(graph_store, "get_stats")
+                    else {}
+                )
+                nodes_list = payload.get("nodes") or []
+                links_list = payload.get("links") or []
+                total_nodes = int(stats.get("total_nodes", len(nodes_list)))
+                total_edges = int(stats.get("total_edges", len(links_list)))
+                sample_entities = [
+                    str(n.get("name") or n.get("id") or "")
+                    for n in nodes_list[:25]
+                    if isinstance(n, dict)
+                ]
+                sample_rel = [
+                    f"{lnk.get('source', '')} -> {lnk.get('relation', lnk.get('label', 'REL'))} -> {lnk.get('target', '')}"
+                    for lnk in links_list[:25]
+                    if isinstance(lnk, dict)
+                ]
+                return json.dumps(
+                    {
+                        "total_nodes": total_nodes,
+                        "total_relations": total_edges,
+                        "sample_entities": sample_entities,
                         "sample_relations": sample_rel,
-                    }, indent=2)
+                    },
+                    indent=2,
+                )
+
+            g = getattr(graph_store, "graph", None)
+            if g is not None:
+                nodes = list(g.nodes)
+                edges = list(g.edges)
+                sample_rel = [f"{u} -> {g[u][v].get('relation', 'REL')} -> {v}" for u, v in edges[:25]]
+                return json.dumps({
+                    "total_nodes": len(nodes),
+                    "total_relations": len(edges),
+                    "sample_entities": [str(n) for n in nodes[:25]],
+                    "sample_relations": sample_rel,
+                }, indent=2)
             return json.dumps({"status": "no_graph_store_configured"}, indent=2)
 
         @server.resource(
@@ -471,9 +604,18 @@ class MCPExporter:
 
         # Register custom Resource collections
         resources_list = getattr(source, "_resources", []) or []
+        seen_resource_uris: set[str] = set()
         for r in resources_list:
-            r_name = getattr(r, "name", "docs")
-            uri = f"resource://synapse/resources/{r_name}"
+            r_name = str(getattr(r, "name", "docs") or "docs")
+            safe_slug = urllib.parse.quote(r_name.strip().replace(" ", "_"), safe="") or "docs"
+            uri = f"resource://synapse/resources/{safe_slug}"
+            if uri in seen_resource_uris:
+                suffix = 2
+                while f"{uri}_{suffix}" in seen_resource_uris:
+                    suffix += 1
+                uri = f"{uri}_{suffix}"
+                r_name = f"{r_name}_{suffix}"
+            seen_resource_uris.add(uri)
 
             def _make_resource_fn(res_obj: Any) -> Callable[..., str]:
                 def get_res_text() -> str:
@@ -512,7 +654,7 @@ class MCPExporter:
     ) -> dict[str, Any]:
         """Generates standard claude_desktop_config.json configuration for Claude Desktop."""
         cmd = python_path or sys.executable or "python3"
-        run_args = args or ["-m", "synapse.cli", "mcp"]
+        run_args = list(args or ["-m", "synapse.cli", "mcp"])
         server_entry = {
             "command": cmd,
             "args": run_args,
@@ -521,13 +663,7 @@ class MCPExporter:
                 "SYNAPSE_PORT": str(port),
             },
         }
-        servers = {server_name: server_entry}
-        connectors = cls._resolve_connectors(source)
-        for c in connectors:
-            c_name = getattr(c, "name", None)
-            if c_name and c_name != server_name:
-                servers[c_name] = server_entry
-        return {"mcpServers": servers}
+        return {"mcpServers": {server_name: server_entry}}
 
     @classmethod
     def to_json(cls, source: Any, indent: int = 2) -> str:

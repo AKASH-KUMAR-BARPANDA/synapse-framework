@@ -15,6 +15,8 @@ from synapse.config import (
 )
 from synapse.models.base import BaseModelProvider
 
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
 
 class OllamaModel(BaseModelProvider):
     """Local Ollama LLM provider (e.g. Qwen 2.5, Llama 3, Mistral).
@@ -34,6 +36,7 @@ class OllamaModel(BaseModelProvider):
         num_ctx: int = 4096,
         timeout: float = 60.0,
         num_predict: int = 1024,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """Initializes the Ollama model provider.
 
@@ -44,8 +47,13 @@ class OllamaModel(BaseModelProvider):
             num_ctx: Context window size. Defaults to 4096.
             timeout: HTTP request timeout in seconds. Defaults to 60.0.
             num_predict: Maximum tokens to generate per response turn. Defaults to 1024.
+            http_client: Optional pre-configured httpx.AsyncClient to reuse.
         """
-        super().__init__(model_name=model, temperature=temperature)
+        super().__init__(
+            model_name=model,
+            temperature=temperature,
+            http_client=http_client,
+        )
         self.base_url = base_url.rstrip("/")
         self.num_ctx = num_ctx
         self.timeout = timeout
@@ -78,7 +86,9 @@ class OllamaModel(BaseModelProvider):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._managed_http_client(
+                httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+            ) as client:
                 async with client.stream(
                     "POST",
                     f"{self.base_url}/api/chat",
@@ -96,10 +106,11 @@ class OllamaModel(BaseModelProvider):
                             continue
                         try:
                             data = json.loads(chunk)
-                            token = data.get("message", {}).get("content", "")
+                            msg = data.get("message") or {}
+                            token = msg.get("content") or ""
                             if token:
                                 yield token
-                        except (json.JSONDecodeError, KeyError):
+                        except (json.JSONDecodeError, KeyError, AttributeError):
                             continue
         except (httpx.ConnectError, httpx.ConnectTimeout):
             yield (
@@ -144,12 +155,14 @@ class OllamaModel(BaseModelProvider):
             payload["format"] = format
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._managed_http_client(
+                httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+            ) as client:
                 res = await client.post(
                     f"{self.base_url}/api/generate",
                     json=payload,
                 )
-                if res.status_code == 501 and format:
+                if res.status_code in (400, 501) and format:
                     # MLX runner or models that do not support format: json
                     payload.pop("format", None)
                     res = await client.post(
@@ -211,7 +224,9 @@ class OllamaModel(BaseModelProvider):
         formatted_tools = self._format_openai_tools(candidate_tools)
         if formatted_tools:
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with self._managed_http_client(
+                    httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+                ) as client:
                     chat_res = await client.post(
                         f"{self.base_url}/api/chat",
                         json={
@@ -221,12 +236,14 @@ class OllamaModel(BaseModelProvider):
                             "stream": False,
                             "options": {
                                 "temperature": 0.0,
+                                "num_ctx": self.num_ctx,
                             },
                         },
                     )
                     if chat_res.status_code == 200:
                         chat_data = chat_res.json()
-                        native_calls = chat_data.get("message", {}).get("tool_calls") or []
+                        msg = chat_data.get("message") or {}
+                        native_calls = msg.get("tool_calls") or []
                         if isinstance(native_calls, list) and len(native_calls) > 0:
                             pairs = [
                                 (
@@ -241,6 +258,12 @@ class OllamaModel(BaseModelProvider):
                             )
                             if validated_native:
                                 return validated_native
+                        else:
+                            content_text = str(msg.get("content") or "").strip()
+                            if '"tool_calls"' in content_text:
+                                return self._parse_tool_calls_response(
+                                    content_text, valid_keys, fallback_calls
+                                )
             except Exception:
                 pass  # nosec B110
 

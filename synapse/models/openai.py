@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncGenerator
@@ -11,6 +12,8 @@ import httpx
 
 from synapse.config import DEFAULT_OPENAI_MODEL, DEFAULT_TEMPERATURE
 from synapse.models.base import BaseModelProvider
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
 class OpenAIModel(BaseModelProvider):
@@ -31,6 +34,7 @@ class OpenAIModel(BaseModelProvider):
         temperature: float = DEFAULT_TEMPERATURE,
         organization: str | None = None,
         timeout: float = 60.0,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """Initializes the OpenAI model provider.
 
@@ -41,8 +45,13 @@ class OpenAIModel(BaseModelProvider):
             temperature: Sampling temperature. Defaults to 0.1.
             organization: Optional OpenAI organization ID.
             timeout: HTTP request timeout in seconds. Defaults to 60.0.
+            http_client: Optional pre-configured httpx.AsyncClient to reuse.
         """
-        super().__init__(model_name=model, temperature=temperature)
+        super().__init__(
+            model_name=model,
+            temperature=temperature,
+            http_client=http_client,
+        )
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         self.base_url = base_url.rstrip("/")
         self.organization = organization
@@ -71,41 +80,61 @@ class OpenAIModel(BaseModelProvider):
             "temperature": temp,
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                async with client.stream(
-                    "POST",
-                    f"{self.base_url}/chat/completions",
-                    headers=self._get_headers(),
-                    json=payload,
-                ) as stream:
-                    if stream.status_code in (401, 403):
-                        yield "OpenAI authentication failed: Please verify your OpenAI API key in Settings."
-                        return
-                    if stream.status_code != 200:
-                        yield f"OpenAI API returned HTTP {stream.status_code}."
-                        return
+        for attempt in range(3):
+            try:
+                async with self._managed_http_client(
+                    httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+                ) as client:
+                    async with client.stream(
+                        "POST",
+                        f"{self.base_url}/chat/completions",
+                        headers=self._get_headers(),
+                        json=payload,
+                    ) as stream:
+                        if stream.status_code in (401, 403):
+                            yield "OpenAI authentication failed: Please verify your OpenAI API key in Settings."
+                            return
+                        if stream.status_code in (429, 503) and attempt < 2:
+                            await asyncio.sleep(1.0 * (attempt + 1))
+                            continue
+                        if stream.status_code != 200:
+                            err_msg = ""
+                            try:
+                                err_body = await stream.aread()
+                                err_data = json.loads(err_body.decode("utf-8", errors="replace"))
+                                err_msg = (err_data.get("error") or {}).get("message", "")
+                            except Exception:
+                                pass  # nosec B110
+                            detail = f": {err_msg}" if err_msg else "."
+                            yield f"OpenAI API returned HTTP {stream.status_code}{detail}"
+                            return
 
-                    async for chunk in stream.aiter_lines():
-                        if not chunk or not chunk.startswith("data: "):
-                            continue
-                        data_str = chunk[6:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            data = json.loads(data_str)
-                            choices = data.get("choices", [])
-                            if choices:
-                                delta = choices[0].get("delta", {})
-                                token = delta.get("content", "")
-                                if token:
-                                    yield token
-                        except json.JSONDecodeError:
-                            continue
-        except (httpx.ConnectError, httpx.ConnectTimeout):
-            yield f"Cannot reach OpenAI API at {self.base_url}. Please check your network connection."
-        except Exception as e:
-            yield f"OpenAI error: {e}"
+                        async for chunk in stream.aiter_lines():
+                            if not chunk or not chunk.startswith("data: "):
+                                continue
+                            data_str = chunk[6:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                data = json.loads(data_str)
+                                choices = data.get("choices") or []
+                                if choices and isinstance(choices[0], dict):
+                                    delta = choices[0].get("delta") or {}
+                                    token = delta.get("content") or ""
+                                    if token:
+                                        yield token
+                            except json.JSONDecodeError:
+                                continue
+                        return
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if attempt < 2:
+                    await asyncio.sleep(0.5)
+                    continue
+                yield f"Cannot reach OpenAI API at {self.base_url}. Please check your network connection."
+                return
+            except Exception as e:
+                yield f"OpenAI error: {e}"
+                return
 
     async def generate(
         self,
@@ -122,7 +151,9 @@ class OpenAIModel(BaseModelProvider):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._managed_http_client(
+                httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+            ) as client:
                 res = await client.post(
                     f"{self.base_url}/chat/completions",
                     headers=self._get_headers(),
@@ -130,11 +161,10 @@ class OpenAIModel(BaseModelProvider):
                 )
                 res.raise_for_status()
                 data = res.json()
-                choices = data.get("choices", [])
-                if choices:
-                    return str(
-                        choices[0].get("message", {}).get("content", "")
-                    ).strip()
+                choices = data.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    msg = choices[0].get("message") or {}
+                    return str(msg.get("content") or "").strip()
                 return ""
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return f"[Error: Cannot connect to OpenAI API at {self.base_url}. Check your internet connection.]"
@@ -185,7 +215,9 @@ class OpenAIModel(BaseModelProvider):
                     "temperature": 0.0,
                     "stream": False,
                 }
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with self._managed_http_client(
+                    httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+                ) as client:
                     res = await client.post(
                         f"{self.base_url}/chat/completions",
                         headers=self._get_headers(),

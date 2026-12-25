@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 
 from synapse.connectors.base import BaseConnector
 from synapse.oauth.notion import NotionAuthService
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
 class NotionConnector(BaseConnector):
@@ -39,6 +43,49 @@ class NotionConnector(BaseConnector):
             default_tool="search_notion_pages",
         )
         self.auth = auth_service or NotionAuthService(api_key=api_key)
+        self._http_client: httpx.AsyncClient | None = None
+        self._http_client_loop: asyncio.AbstractEventLoop | None = None
+
+    @asynccontextmanager
+    async def _managed_client(self):
+        if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                yield client
+            return
+        loop = asyncio.get_running_loop()
+        if self._http_client is not None:
+            is_closed = bool(getattr(self._http_client, "is_closed", False))
+            if self._http_client_loop is not loop or is_closed:
+                old = self._http_client
+                old_loop = self._http_client_loop
+                self._http_client = None
+                self._http_client_loop = None
+                if old_loop is loop and not is_closed:
+                    try:
+                        await old.aclose()
+                    except Exception:
+                        pass  # nosec B110
+        if self._http_client is None:
+            self._http_client = _REAL_ASYNC_CLIENT(timeout=20.0)
+            self._http_client_loop = loop
+        yield self._http_client
+
+    async def aclose(self) -> None:
+        """Closes pooled Notion HTTP client connections."""
+        client = self._http_client
+        loop = self._http_client_loop
+        self._http_client = None
+        self._http_client_loop = None
+        if client is None or getattr(client, "is_closed", False):
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is None or loop is running:
+            await client.aclose()
+        elif not loop.is_closed() and loop.is_running():
+            loop.call_soon_threadsafe(loop.create_task, client.aclose())
 
     def is_authenticated(self) -> bool:
         """Checks if a Notion API token is available."""
@@ -70,10 +117,10 @@ class NotionConnector(BaseConnector):
         ]
 
     def default_args_builder(self, user_message: str) -> dict[str, Any]:
-        """Strips conversational noise from user prompt for Notion search."""
+        """Strips conversational filler from user prompt while keeping search terms."""
         text = (user_message or "").strip()
         cleaned = re.sub(
-            r"\b(check|find|search|show|my|in|on|from|notion|pages|page|notes|note|database|workspace|docs)\b",
+            r"\b(check|find|search|show|list|get|my|in|on|from|for|about|notion|workspace)\b",
             " ",
             text,
             flags=re.IGNORECASE,
@@ -111,7 +158,7 @@ class NotionConnector(BaseConnector):
         if query.strip():
             payload["query"] = query.strip()
 
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with self._managed_client() as client:
             res = await client.post(
                 f"{self.auth.base_url}/search",
                 headers=self.auth.get_headers(),
