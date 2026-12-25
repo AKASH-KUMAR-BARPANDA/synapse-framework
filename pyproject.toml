@@ -38,43 +38,70 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
 dependencies = [
-    "chromadb>=1.5.9",
-    "fastapi[standard]>=0.142.2",
-    "fastembed>=0.8.1",
-    "google-api-python-client>=2.201.0",
-    "google-auth-httplib2>=0.4.4",
-    "google-auth-oauthlib>=1.5.0",
-    "httpx>=0.28.1",
-    "langchain>=1.4.3",
-    "langchain-chroma>=1.1.0",
-    "langchain-community>=0.4.2",
-    "langchain-core>=1.6.7",
-    "langchain-ollama>=1.1.0",
-    "matplotlib>=3.8.0",
-    "mcp>=2.3.0",
-    "networkx>=3.2",
-    "pydantic>=2.13.5",
-    "pyyaml>=6.0",
-    "uvicorn>=0.30.0",
+    "fastapi>=0.162.5; python_version < '3.11'",
+    "fastapi>=0.168.0; python_version >= '3.11'",
+    "httpx>=0.29.0",
+    "mcp>=2.3.0; python_version < '3.11'",
+    "mcp>=2.4.0; python_version >= '3.11'",
+    "networkx>=3.4",
+    "pydantic>=2.14.0",
+    "python-multipart>=0.0.20",
+    "pyyaml>=6.0.3",
+    "uvicorn>=0.54.0; python_version < '3.11'",
+    "uvicorn>=0.58.0; python_version >= '3.11'",
 ]
 
 [project.optional-dependencies]
-mlflow = [
-    "mlflow>=2.15.0",
+chroma = [
+    "chromadb>=1.5.9",
+    "langchain-chroma>=1.1.0",
+]
+fastembed = [
+    "fastembed>=0.9.0",
+]
+google = [
+    "google-api-python-client>=2.204.1",
+    "google-auth-httplib2>=0.4.4",
+    "google-auth-oauthlib>=1.6.0",
 ]
 qdrant = [
-    "qdrant-client>=1.12.0",
+    "qdrant-client>=1.20.1",
+]
+pgvector = [
+    "langchain-community>=0.4.2",
+    "pgvector>=0.5.1",
+    "psycopg2-binary>=2.9.13",
+    "sqlalchemy>=2.0.0",
+]
+neo4j = [
+    "neo4j>=6.4.1",
+]
+pdf = [
+    "pypdf>=7.4.2",
+]
+mlflow = [
+    "mlflow>=3.18.2",
+]
+langchain = [
+    "langchain>=1.4.10",
+    "langchain-community>=0.4.2",
+    "langchain-core>=1.7.7",
+    "langchain-openai>=1.7.4",
+    "langchain-text-splitters>=1.1.3",
+]
+turbo = [
+    "synapse-turbo>=0.1.0,<0.2.0",
 ]
 all = [
-    "mlflow>=2.15.0",
-    "qdrant-client>=1.12.0",
+    "synapse-framework[chroma,fastembed,google,qdrant,pgvector,neo4j,pdf,mlflow,langchain]",
 ]
 dev = [
-    "bandit>=1.9.0",
-    "build>=1.2.0",
-    "pip-audit>=2.8.0",
-    "pytest>=8.0.0",
-    "twine>=6.0.0",
+    "bandit>=1.9.4",
+    "build>=1.6.1",
+    "pip-audit>=2.10.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "twine>=7.0.0",
 ]
 
 [project.urls]
@@ -87,7 +114,7 @@ synapse = "synapse.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["synapse", "synapse.*"]
-exclude = ["tests*", "assets*"]
+exclude = ["tests*", "assets*", "turbo*"]
 
 [tool.setuptools.package-data]
 synapse = ["py.typed", "skills/premade/**/*.md", "skills/premade/*.md"]

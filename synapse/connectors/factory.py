@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
+import logging
 import types
 import typing
 from collections.abc import Callable
@@ -12,6 +14,8 @@ from typing import Any, Union, get_args, get_origin
 
 from synapse.connectors.base import BaseConnector
 from synapse.connectors.mcp_wrapper import MCPConnector
+
+logger = logging.getLogger("synapse.connectors.factory")
 
 
 def _annotation_to_json_type(annotation: Any) -> str:
@@ -91,7 +95,7 @@ def build_tool_input_schema(func: Callable[..., Any]) -> dict[str, Any]:
             if param.default is inspect.Parameter.empty:
                 required.append(param_name)
             else:
-                prop_info["default"] = param.default
+                prop_info["default"] = copy.deepcopy(param.default)
             props[param_name] = prop_info
     except Exception:
         pass  # nosec B110
@@ -195,6 +199,7 @@ class FunctionalConnector(BaseConnector):
             # Execute synchronous tool in worker thread to prevent event loop stalls
             return await asyncio.to_thread(func, **args)
         except Exception as e:
+            logger.warning("Tool '%s.%s' failed: %s", self.name, tool_name, e)
             return {"error": f"Tool execution failed: {e}"}
 
 
@@ -263,11 +268,25 @@ def makeconnectors(
             fn_name = getattr(fn, "__name__", str(fn))
             normalized_tools[fn_name] = fn
 
-    # Automatically extract tools from server if server has tools registry
-    if server and hasattr(server, "_tools"):
-        for t_name, t_fn in getattr(server, "_tools", {}).items():
-            if t_name not in normalized_tools:
-                normalized_tools[t_name] = t_fn
+    # Automatically extract tools from FastMCP v2 / MCPServer or legacy _tools server
+    if server is not None:
+        raw_server_tools = getattr(server, "_tools", None)
+        if isinstance(raw_server_tools, dict):
+            for t_name, t_fn in raw_server_tools.items():
+                if t_name not in normalized_tools and callable(t_fn):
+                    normalized_tools[t_name] = t_fn
+
+        tool_manager = getattr(server, "_tool_manager", None)
+        mgr_tools = getattr(tool_manager, "_tools", None) if tool_manager is not None else None
+        if isinstance(mgr_tools, dict):
+            for t_name, tool_obj in mgr_tools.items():
+                if t_name in normalized_tools:
+                    continue
+                fn = getattr(tool_obj, "fn", None)
+                if callable(fn):
+                    normalized_tools[t_name] = fn
+                elif callable(tool_obj):
+                    normalized_tools[t_name] = tool_obj
 
     chosen_default = default_tool or (next(iter(normalized_tools.keys())) if normalized_tools else "")
 

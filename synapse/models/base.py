@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any
+
+import httpx
 
 
 class BaseModelProvider(ABC):
@@ -16,15 +21,24 @@ class BaseModelProvider(ABC):
     knowledge graph triple extraction, and multi-MCP tool routing.
     """
 
-    def __init__(self, model_name: str, temperature: float = 0.1) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        temperature: float = 0.1,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
         """Initializes the base model provider.
 
         Args:
             model_name: Identifier of the target model (e.g. 'qwen2.5:0.5b', 'gpt-4o').
             temperature: Sampling temperature in the range [0.0, 1.0].
+            http_client: Optional pre-configured httpx.AsyncClient to reuse across calls.
         """
         self.model_name = model_name
         self.temperature = temperature
+        self._injected_http_client: httpx.AsyncClient | None = http_client
+        self._http_client: httpx.AsyncClient | None = None
+        self._http_client_loop: asyncio.AbstractEventLoop | None = None
 
     @abstractmethod
     async def chat_stream(
@@ -104,9 +118,69 @@ class BaseModelProvider(ABC):
         """
         ...
 
+    @asynccontextmanager
+    async def _managed_http_client(
+        self,
+        client_cls: Any,
+        real_client_cls: Any,
+        timeout: float | None = None,
+    ) -> AsyncGenerator[Any, None]:
+        """Yields a reusable pooled AsyncClient in production, or a per-call patched client in tests."""
+        if self._injected_http_client is not None:
+            yield self._injected_http_client
+            return
+
+        if client_cls is not real_client_cls:
+            async with client_cls(timeout=timeout) as client:
+                yield client
+            return
+
+        loop = asyncio.get_running_loop()
+        if self._http_client is not None:
+            is_closed = bool(getattr(self._http_client, "is_closed", False))
+            if self._http_client_loop is not loop or is_closed:
+                old_client = self._http_client
+                old_loop = self._http_client_loop
+                self._http_client = None
+                self._http_client_loop = None
+                if old_loop is loop and not is_closed:
+                    try:
+                        await old_client.aclose()
+                    except Exception:
+                        pass  # nosec B110
+
+        if self._http_client is None:
+            self._http_client = real_client_cls(timeout=timeout)
+            self._http_client_loop = loop
+
+        yield self._http_client
+
     async def close(self) -> None:
-        """Releases any client connections or background resources."""
-        return
+        """Releases any pooled HTTP client connections or background resources."""
+        client = self._http_client
+        loop = self._http_client_loop
+        self._http_client = None
+        self._http_client_loop = None
+        if client is None or getattr(client, "is_closed", False):
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if loop is None or loop is running_loop:
+            await client.aclose()
+        elif not loop.is_closed() and loop.is_running():
+            loop.call_soon_threadsafe(loop.create_task, client.aclose())
+
+    async def aclose(self) -> None:
+        """Async alias for close()."""
+        await self.close()
+
+    async def __aenter__(self) -> BaseModelProvider:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
 
     @staticmethod
     def _strip_json_fences(raw_text: str) -> str:
@@ -116,6 +190,36 @@ class BaseModelProvider(ABC):
             raw_text or "",
             flags=re.MULTILINE,
         ).strip()
+
+    @staticmethod
+    def _extract_first_json_value(raw_text: str, *, expect_object: bool = False) -> Any:
+        """Extracts the first balanced JSON object or array using JSONDecoder.raw_decode."""
+        cleaned = BaseModelProvider._strip_json_fences(raw_text)
+        if not cleaned:
+            raise ValueError("Empty JSON response.")
+
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            pass
+
+        decoder = json.JSONDecoder()
+        start_chars = ("{",) if expect_object else ("[", "{")
+        idx = 0
+        length = len(cleaned)
+        while idx < length:
+            next_positions = [cleaned.find(ch, idx) for ch in start_chars]
+            valid_positions = [pos for pos in next_positions if pos != -1]
+            if not valid_positions:
+                break
+            pos = min(valid_positions)
+            try:
+                value, _ = decoder.raw_decode(cleaned, pos)
+                return value
+            except json.JSONDecodeError:
+                idx = pos + 1
+
+        raise ValueError("No valid JSON payload found.")
 
     @staticmethod
     def _build_triple_extraction_prompt(clean_text: str) -> str:
@@ -134,11 +238,7 @@ class BaseModelProvider(ABC):
         if not raw_text or raw_text.startswith("[Error"):
             return []
         try:
-            cleaned = cls._strip_json_fences(raw_text)
-            match = re.search(r"(\[.*\]|\{.*\})", cleaned, re.DOTALL)
-            if match:
-                cleaned = match.group(0)
-            parsed = json.loads(cleaned)
+            parsed = cls._extract_first_json_value(raw_text, expect_object=False)
             if isinstance(parsed, dict):
                 parsed = (
                     parsed.get("triples")
@@ -174,25 +274,58 @@ class BaseModelProvider(ABC):
             return []
 
     @staticmethod
+    def _colliding_tool_names(candidate_tools: list[dict[str, Any]]) -> set[str]:
+        """Returns lowercase tool names shared by more than one distinct candidate tool."""
+        counts: Counter[str] = Counter()
+        seen_pairs: set[tuple[str, str]] = set()
+        for t in candidate_tools:
+            srv = str(t.get("server", "")).strip().lower()
+            name = str(t.get("name", "")).strip().lower()
+            if not name:
+                continue
+            pair = (srv, name)
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                counts[name] += 1
+        return {name for name, count in counts.items() if count > 1}
+
+    @staticmethod
+    def _safe_function_name(server: str, name: str, colliding: set[str]) -> str:
+        """Disambiguates colliding tool names across servers for native function calling."""
+        if server and name.lower() in colliding:
+            return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{server}__{name}")
+        return name
+
+    @staticmethod
     def _build_tool_catalog_and_prompt(
         user_message: str,
         candidate_tools: list[dict[str, Any]],
     ) -> tuple[str, dict[tuple[str, str], dict[str, Any]]]:
         catalog_lines: list[str] = []
         valid_keys: dict[tuple[str, str], dict[str, Any]] = {}
+        colliding = BaseModelProvider._colliding_tool_names(candidate_tools)
+
         for idx, t in enumerate(candidate_tools, start=1):
             srv = str(t.get("server", "")).strip()
             name = str(t.get("name", "")).strip()
             desc = str(t.get("description", "")).strip()
-            schema = json.dumps(t.get("inputSchema", {}).get("properties", {}))
+            raw_schema = t.get("inputSchema")
+            props = raw_schema.get("properties", {}) if isinstance(raw_schema, dict) else {}
+            schema = json.dumps(props)
             catalog_lines.append(
                 f'{idx}. server="{srv}", tool="{name}" — {desc}\n   arguments schema: {schema}'
             )
             valid_keys[(srv, name)] = t
-            valid_keys[("", name)] = t
             valid_keys[(srv.lower(), name.lower())] = t
-            valid_keys[("", name.lower())] = t
-            valid_keys[(srv.lower(), f"{srv.lower()}_{name.lower()}")] = t
+            if srv:
+                disambig = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{srv}__{name}")
+                valid_keys[(srv.lower(), disambig.lower())] = t
+                valid_keys[("", disambig.lower())] = t
+                valid_keys[(srv.lower(), f"{srv.lower()}_{name.lower()}")] = t
+                valid_keys[("", f"{srv.lower()}_{name.lower()}")] = t
+            if name.lower() not in colliding:
+                valid_keys.setdefault(("", name), t)
+                valid_keys.setdefault(("", name.lower()), t)
 
         catalog_text = "\n".join(catalog_lines)
         tool_prompt = (
@@ -215,10 +348,13 @@ class BaseModelProvider(ABC):
     def _format_openai_tools(candidate_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Formats candidate tool descriptors into OpenAI/Ollama function tool schemas."""
         formatted_tools: list[dict[str, Any]] = []
+        colliding = BaseModelProvider._colliding_tool_names(candidate_tools)
         for tool in candidate_tools:
             t_name = str(tool.get("name") or "").strip()
             if not t_name:
                 continue
+            srv = str(tool.get("server") or "").strip()
+            exposed_name = BaseModelProvider._safe_function_name(srv, t_name, colliding)
             t_desc = str(tool.get("description") or "").strip()
             t_params = (
                 tool.get("inputSchema")
@@ -233,7 +369,7 @@ class BaseModelProvider(ABC):
                 {
                     "type": "function",
                     "function": {
-                        "name": t_name,
+                        "name": exposed_name,
                         "description": t_desc,
                         "parameters": t_params,
                     },
@@ -245,10 +381,13 @@ class BaseModelProvider(ABC):
     def _format_gemini_tools(candidate_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Formats candidate tool descriptors into Gemini functionDeclarations payloads."""
         declarations: list[dict[str, Any]] = []
+        colliding = BaseModelProvider._colliding_tool_names(candidate_tools)
         for tool in candidate_tools:
             t_name = str(tool.get("name") or "").strip()
             if not t_name:
                 continue
+            srv = str(tool.get("server") or "").strip()
+            exposed_name = BaseModelProvider._safe_function_name(srv, t_name, colliding)
             t_desc = str(tool.get("description") or "").strip()
             t_params = (
                 tool.get("inputSchema")
@@ -256,7 +395,7 @@ class BaseModelProvider(ABC):
                 or {"type": "object", "properties": {}}
             )
             decl: dict[str, Any] = {
-                "name": t_name,
+                "name": exposed_name,
                 "description": t_desc,
             }
             if isinstance(t_params, dict):
@@ -281,18 +420,38 @@ class BaseModelProvider(ABC):
         tl = (tool or "").strip()
         if not tl:
             return None
-        spec = (
-            valid_keys.get((srv, tl))
-            or valid_keys.get(("", tl))
-            or valid_keys.get((srv.lower(), tl.lower()))
-            or valid_keys.get(("", tl.lower()))
-        )
+
+        srv_lower = srv.lower()
+        tl_lower = tl.lower()
+
+        if srv:
+            spec = valid_keys.get((srv, tl)) or valid_keys.get((srv_lower, tl_lower))
+            if spec:
+                return spec
+            if "__" in tl_lower:
+                prefix, bare = tl_lower.split("__", 1)
+                spec = valid_keys.get((srv_lower, bare)) or valid_keys.get((prefix, bare))
+                if spec:
+                    return spec
+
+        spec = valid_keys.get(("", tl)) or valid_keys.get(("", tl_lower))
         if spec:
             return spec
-        tl_lower = tl.lower()
-        for (_k_srv, k_name), s_val in valid_keys.items():
-            if k_name.lower() == tl_lower:
-                return s_val
+
+        if not srv and "__" in tl_lower:
+            prefix, bare = tl_lower.split("__", 1)
+            spec = valid_keys.get((prefix, bare))
+            if spec:
+                return spec
+
+        if not srv:
+            matches = [
+                s_val
+                for (k_srv, k_name), s_val in valid_keys.items()
+                if k_srv and k_name.lower() == tl_lower
+            ]
+            if len(matches) == 1:
+                return matches[0]
         return None
 
     @classmethod
@@ -337,13 +496,7 @@ class BaseModelProvider(ABC):
             return list(fallback_calls or [])
 
         try:
-            cleaned = cls._strip_json_fences(raw_text)
-            match = re.search(r"\{\s*\"tool_calls\".*\}", cleaned, re.DOTALL) or re.search(
-                r"\{.*\}", cleaned, re.DOTALL
-            )
-            if match:
-                cleaned = match.group(0)
-            parsed = json.loads(cleaned)
+            parsed = cls._extract_first_json_value(raw_text, expect_object=True)
 
             if isinstance(parsed, dict):
                 if parsed.get("call_tool") is False:

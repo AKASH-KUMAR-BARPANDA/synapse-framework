@@ -2,7 +2,10 @@
 
 from synapse.embeddings.base import (
     EmbeddingModelRegistry,
+    LazyFastEmbedEmbeddings,
+    PurePythonHashEmbeddings,
     fastembed,
+    hash_embeddings,
     huggingface_embeddings,
     minilm,
     ollama_embeddings,
@@ -12,7 +15,10 @@ from synapse.embeddings.base import (
 
 __all__ = [
     "EmbeddingModelRegistry",
+    "LazyFastEmbedEmbeddings",
+    "PurePythonHashEmbeddings",
     "fastembed",
+    "hash_embeddings",
     "huggingface_embeddings",
     "minilm",
     "ollama_embeddings",

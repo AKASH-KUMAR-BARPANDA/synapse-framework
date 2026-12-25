@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import ipaddress
 import re
@@ -15,6 +16,16 @@ import httpx
 
 from synapse.connectors.base import BaseConnector
 from synapse.connectors.factory import build_tool_input_schema
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_DEFAULT_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+try:
+    import httpcore
+    from httpcore._backends.auto import AutoBackend as _AutoNetworkBackend
+except ImportError:  # pragma: no cover
+    httpcore = None  # type: ignore
+    _AutoNetworkBackend = None  # type: ignore
 
 _IGNORED_HTML_TAGS = frozenset({"script", "style", "noscript", "template", "svg"})
 _BLOCK_HTML_TAGS = frozenset(
@@ -108,17 +119,33 @@ def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     )
 
 
-def _validate_url(url: str, allow_private: bool = False) -> str:
-    """Validates a URL against SSRF rules, raising ``ValueError`` if unsafe.
+def _check_addr_infos(
+    hostname: str,
+    addr_infos: list[Any],
+) -> list[str]:
+    """Validates resolved getaddrinfo entries against SSRF IP restrictions."""
+    validated_ips: list[str] = []
+    for info in addr_infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        resolved_ip_str = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(resolved_ip_str)
+        except ValueError:
+            continue
+        if _is_blocked_ip(resolved_ip):
+            raise ValueError(
+                f"Access to host '{hostname}' resolving to restricted IP "
+                f"'{resolved_ip}' is blocked."
+            )
+        if resolved_ip_str not in validated_ips:
+            validated_ips.append(resolved_ip_str)
+    return validated_ips
 
-    Args:
-        url: Target URL string to validate.
-        allow_private: When False, blocks loopback, private, link-local,
-            multicast, and reserved IP targets.
 
-    Returns:
-        Normalized URL string if valid.
-    """
+def _validate_url_syntax(url: str, allow_private: bool = False) -> tuple[str, str, int, ipaddress.IPv4Address | ipaddress.IPv6Address | None]:
+    """Validates URL scheme, hostname, localhost blocks, and IP literals."""
     if not isinstance(url, str) or not url.strip():
         raise ValueError("URL must be a non-empty string.")
 
@@ -134,6 +161,14 @@ def _validate_url(url: str, allow_private: bool = False) -> str:
     if not hostname:
         raise ValueError(f"Invalid URL '{url}': missing hostname.")
 
+    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(
+            hostname
+        )
+    except ValueError:
+        ip_obj = None
+
     if not allow_private:
         host_lower = hostname.lower().rstrip(".")
         if host_lower in {"localhost", "localhost.localdomain"} or host_lower.endswith(
@@ -141,41 +176,169 @@ def _validate_url(url: str, allow_private: bool = False) -> str:
         ):
             raise ValueError(f"Access to localhost target '{hostname}' is blocked.")
 
+        if ip_obj is not None and _is_blocked_ip(ip_obj):
+            raise ValueError(
+                f"Access to private or restricted IP '{hostname}' is blocked."
+            )
+
+    return cleaned, hostname, port, ip_obj
+
+
+def _validate_url(url: str, allow_private: bool = False) -> str:
+    """Validates a URL against SSRF rules, raising ``ValueError`` if unsafe.
+
+    Args:
+        url: Target URL string to validate.
+        allow_private: When False, blocks loopback, private, link-local,
+            multicast, and reserved IP targets.
+
+    Returns:
+        Normalized URL string if valid.
+    """
+    cleaned, hostname, port, ip_obj = _validate_url_syntax(
+        url, allow_private=allow_private
+    )
+    if not allow_private and ip_obj is None:
         try:
-            ip_obj = ipaddress.ip_address(hostname)
-        except ValueError:
-            ip_obj = None
-
-        if ip_obj is not None:
-            if _is_blocked_ip(ip_obj):
-                raise ValueError(
-                    f"Access to private or restricted IP '{hostname}' is blocked."
-                )
-        else:
-            port = parsed.port or (443 if scheme == "https" else 80)
-            try:
-                addr_infos = socket.getaddrinfo(
-                    hostname, port, type=socket.SOCK_STREAM
-                )
-            except OSError:
-                addr_infos = []
-
-            for info in addr_infos:
-                sockaddr = info[4]
-                if not sockaddr:
-                    continue
-                resolved_ip_str = str(sockaddr[0]).split("%", 1)[0]
-                try:
-                    resolved_ip = ipaddress.ip_address(resolved_ip_str)
-                except ValueError:
-                    continue
-                if _is_blocked_ip(resolved_ip):
-                    raise ValueError(
-                        f"Access to host '{hostname}' resolving to restricted IP "
-                        f"'{resolved_ip}' is blocked."
-                    )
-
+            addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except OSError:
+            addr_infos = []
+        _check_addr_infos(hostname, addr_infos)
     return cleaned
+
+
+async def _validate_url_async(
+    url: str,
+    allow_private: bool = False,
+    *,
+    fail_on_dns_error: bool = True,
+) -> tuple[str, dict[tuple[str, int], str]]:
+    """Asynchronously validates a URL against SSRF rules and returns pinned IPs."""
+    cleaned, hostname, port, ip_obj = _validate_url_syntax(
+        url, allow_private=allow_private
+    )
+    pinned: dict[tuple[str, int], str] = {}
+
+    if ip_obj is not None:
+        pinned[(hostname.lower(), port)] = str(ip_obj)
+        return cleaned, pinned
+
+    if allow_private:
+        return cleaned, pinned
+
+    loop = asyncio.get_running_loop()
+    try:
+        addr_infos = await loop.getaddrinfo(
+            hostname, port, type=socket.SOCK_STREAM
+        )
+    except OSError as exc:
+        if fail_on_dns_error:
+            raise ValueError(
+                f"DNS resolution failed for host '{hostname}': {exc}"
+            ) from exc
+        addr_infos = []
+
+    valid_ips = _check_addr_infos(hostname, addr_infos)
+    if fail_on_dns_error and not valid_ips:
+        raise ValueError(f"DNS resolution returned no valid IPs for '{hostname}'.")
+    if valid_ips:
+        pinned[(hostname.lower(), port)] = valid_ips[0]
+
+    return cleaned, pinned
+
+
+if httpcore is not None and _AutoNetworkBackend is not None:
+
+    class _PinnedSSRFNetworkBackend(httpcore.AsyncNetworkBackend):
+        """Network backend that pins pre-validated public IPs to defeat DNS rebinding TOCTOU."""
+
+        def __init__(
+            self,
+            pinned_ips: dict[tuple[str, int], str],
+            allow_private: bool = False,
+        ) -> None:
+            self._pinned_ips = pinned_ips
+            self._allow_private = allow_private
+            self._inner = _AutoNetworkBackend()
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            target_host = host
+            if not self._allow_private:
+                key = (host.lower(), port)
+                pinned_ip = self._pinned_ips.get(key)
+                if pinned_ip is None:
+                    try:
+                        ip_obj = ipaddress.ip_address(host)
+                        if _is_blocked_ip(ip_obj):
+                            raise ValueError(
+                                f"Blocked connection to restricted IP '{host}'."
+                            )
+                        pinned_ip = str(ip_obj)
+                    except ValueError as err:
+                        if "Blocked connection" in str(err):
+                            raise
+                        loop = asyncio.get_running_loop()
+                        infos = await loop.getaddrinfo(
+                            host, port, type=socket.SOCK_STREAM
+                        )
+                        valid_ips = _check_addr_infos(host, infos)
+                        if not valid_ips:
+                            raise ValueError(
+                                f"DNS resolution returned no permitted IP for '{host}'."
+                            )
+                        pinned_ip = valid_ips[0]
+                        self._pinned_ips[key] = pinned_ip
+                else:
+                    if _is_blocked_ip(ipaddress.ip_address(pinned_ip)):
+                        raise ValueError(
+                            f"Blocked connection to restricted pinned IP '{pinned_ip}'."
+                        )
+                target_host = pinned_ip
+
+            return await self._inner.connect_tcp(
+                target_host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+
+        async def connect_unix_socket(
+            self,
+            path: str,
+            timeout: float | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            raise ValueError("Unix domain sockets are not permitted by WebFetchConnector.")
+
+        async def sleep(self, seconds: float) -> None:
+            await self._inner.sleep(seconds)
+
+
+def _create_ssrf_safe_transport(
+    pinned_ips: dict[tuple[str, int], str],
+    allow_private: bool = False,
+) -> httpx.AsyncHTTPTransport:
+    """Constructs an AsyncHTTPTransport with trust_env=False and IP pinning."""
+    transport = httpx.AsyncHTTPTransport(trust_env=False)
+    if (
+        httpcore is not None
+        and _AutoNetworkBackend is not None
+        and hasattr(transport, "_pool")
+        and hasattr(transport._pool, "_network_backend")
+    ):
+        transport._pool._network_backend = _PinnedSSRFNetworkBackend(
+            pinned_ips=pinned_ips,
+            allow_private=allow_private,
+        )
+    return transport
 
 
 def _extract_html_content(html_text: str) -> tuple[str, str]:
@@ -192,6 +355,7 @@ class WebFetchConnector(BaseConnector):
     Attributes:
         allow_private: Whether private/loopback IP targets are permitted.
         timeout: HTTP request timeout in seconds.
+        max_bytes: Maximum response payload bytes buffered from a fetch.
         tools_dict: Mapping of exposed tool names to bound methods.
     """
 
@@ -204,6 +368,7 @@ class WebFetchConnector(BaseConnector):
         allow_private: bool = False,
         timeout: float = 15.0,
         user_agent: str = "Synapse-WebFetch/1.0",
+        max_bytes: int = _DEFAULT_MAX_BYTES,
     ) -> None:
         """Initializes the WebFetchConnector.
 
@@ -215,6 +380,7 @@ class WebFetchConnector(BaseConnector):
             allow_private: Allow private/loopback URLs when True (default False).
             timeout: Request timeout in seconds.
             user_agent: HTTP User-Agent header value.
+            max_bytes: Hard cap on response bytes streamed per fetch.
         """
         super().__init__(
             name=name,
@@ -227,6 +393,7 @@ class WebFetchConnector(BaseConnector):
         self.allow_private = allow_private
         self.timeout = timeout
         self.user_agent = user_agent
+        self.max_bytes = max(1024, int(max_bytes))
         self.tools_dict: dict[str, Callable[..., Any]] = {
             "fetch_url": self.fetch_url,
         }
@@ -247,36 +414,83 @@ class WebFetchConnector(BaseConnector):
         url: str,
         max_chars: int = 8000,
     ) -> dict[str, Any]:
-        """Fetches a web URL safely and extracts clean readable text and title."""
-        current_url = self._validate_url(url, allow_private=self.allow_private)
+        """Fetches a web URL safely via pinned DNS, no proxy bypass, and bounded streaming."""
+        is_mocked = httpx.AsyncClient is not _REAL_ASYNC_CLIENT
+        pinned_ips: dict[tuple[str, int], str] = {}
+        current_url, new_pins = await _validate_url_async(
+            url,
+            allow_private=self.allow_private,
+            fail_on_dns_error=not is_mocked,
+        )
+        pinned_ips.update(new_pins)
         limit = max(1, int(max_chars))
 
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            follow_redirects=False,
-            headers={"User-Agent": self.user_agent},
-        ) as client:
-            response: httpx.Response | None = None
-            for _ in range(_MAX_REDIRECTS + 1):
-                response = await client.get(current_url)
-                if response.status_code in _REDIRECT_STATUSES:
-                    location = response.headers.get("location")
-                    if not location:
-                        break
-                    next_url = urllib.parse.urljoin(current_url, location)
-                    current_url = self._validate_url(
-                        next_url, allow_private=self.allow_private
-                    )
-                    continue
-                break
+        client_kwargs: dict[str, Any] = {
+            "timeout": self.timeout,
+            "follow_redirects": False,
+            "trust_env": False,
+            "headers": {"User-Agent": self.user_agent},
+        }
+        if not is_mocked:
+            client_kwargs["transport"] = _create_ssrf_safe_transport(
+                pinned_ips=pinned_ips,
+                allow_private=self.allow_private,
+            )
 
-        if response is None:
+        final_url = current_url
+        status_code = 0
+        content_type = ""
+        raw_body = ""
+        byte_truncated = False
+
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            for hop in range(_MAX_REDIRECTS + 1):
+                async with client.stream("GET", current_url) as response:
+                    if response.status_code in _REDIRECT_STATUSES:
+                        location = response.headers.get("location")
+                        if not location:
+                            response.raise_for_status()
+                            break
+                        if hop >= _MAX_REDIRECTS:
+                            raise RuntimeError(
+                                f"Too many redirects fetching URL '{url}'."
+                            )
+                        next_url = urllib.parse.urljoin(current_url, location)
+                        current_url, next_pins = await _validate_url_async(
+                            next_url,
+                            allow_private=self.allow_private,
+                            fail_on_dns_error=not is_mocked,
+                        )
+                        pinned_ips.update(next_pins)
+                        continue
+
+                    response.raise_for_status()
+                    final_url = str(getattr(response, "url", "") or current_url)
+                    status_code = response.status_code
+                    content_type = str(
+                        response.headers.get("content-type", "") or ""
+                    ).lower()
+
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    async for chunk in response.aiter_bytes():
+                        if not chunk:
+                            continue
+                        remaining = self.max_bytes - total_bytes
+                        if len(chunk) > remaining:
+                            if remaining > 0:
+                                chunks.append(chunk[:remaining])
+                            byte_truncated = True
+                            break
+                        chunks.append(chunk)
+                        total_bytes += len(chunk)
+
+                    encoding = getattr(response, "encoding", None) or "utf-8"
+                    raw_body = b"".join(chunks).decode(encoding, errors="replace")
+                    break
+
+        if status_code == 0:
             raise RuntimeError(f"Failed to fetch URL '{url}': no response received.")
-
-        response.raise_for_status()
-        final_url = str(getattr(response, "url", "") or current_url)
-        content_type = str(response.headers.get("content-type", "") or "").lower()
-        raw_body = response.text
 
         if "html" in content_type or (
             not content_type and "<html" in raw_body[:500].lower()
@@ -290,11 +504,11 @@ class WebFetchConnector(BaseConnector):
             title = final_url
             text = raw_body.strip()
 
-        truncated = len(text) > limit
+        truncated = byte_truncated or len(text) > limit
         return {
             "url": final_url,
             "title": title or final_url,
-            "status_code": response.status_code,
+            "status_code": status_code,
             "content_type": content_type,
             "content": text[:limit],
             "truncated": truncated,

@@ -19,7 +19,8 @@ class NotionAuthService:
         Args:
             api_key: Optional Notion API token (reads from NOTION_API_KEY env if omitted).
         """
-        self.api_key = api_key or os.getenv("NOTION_API_KEY", "")
+        raw_key = api_key if api_key is not None else os.getenv("NOTION_API_KEY", "")
+        self.api_key = str(raw_key).strip()
         self.base_url = "https://api.notion.com/v1"
 
     def is_authenticated(self) -> bool:

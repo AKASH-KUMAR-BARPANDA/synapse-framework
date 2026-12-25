@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import logging
 import os
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("synapse.telemetry")
+_MLFLOW_LOCK = threading.RLock()
 
 try:
     import mlflow
@@ -55,6 +58,7 @@ class MLflowTracker:
         self.tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI")
         self.enabled = enabled and (mlflow is not None)
         self._experiment_id: str | None = None
+        self._lock = threading.RLock()
 
         if enabled and mlflow is None:
             logger.warning(
@@ -63,18 +67,35 @@ class MLflowTracker:
             )
 
         if self.enabled and mlflow is not None:
-            if self.tracking_uri:
-                mlflow.set_tracking_uri(self.tracking_uri)
-            try:
-                exp = mlflow.get_experiment_by_name(self.experiment_name)
-                if exp is None:
-                    self._experiment_id = mlflow.create_experiment(self.experiment_name)
-                else:
-                    self._experiment_id = exp.experiment_id
-                mlflow.set_experiment(self.experiment_name)
-            except Exception as e:
-                logger.warning(f"Could not initialize MLflow experiment '{self.experiment_name}': {e}")
-                self.enabled = False
+            with _MLFLOW_LOCK:
+                prev_uri: str | None = None
+                switched_uri = False
+                if self.tracking_uri:
+                    try:
+                        prev_uri = mlflow.get_tracking_uri()
+                    except Exception:
+                        prev_uri = None
+                    if prev_uri != self.tracking_uri:
+                        mlflow.set_tracking_uri(self.tracking_uri)
+                        switched_uri = True
+                try:
+                    exp = mlflow.get_experiment_by_name(self.experiment_name)
+                    if exp is None:
+                        self._experiment_id = mlflow.create_experiment(self.experiment_name)
+                    else:
+                        self._experiment_id = exp.experiment_id
+                    mlflow.set_experiment(self.experiment_name)
+                except Exception as e:
+                    logger.warning(
+                        f"Could not initialize MLflow experiment '{self.experiment_name}': {e}"
+                    )
+                    self.enabled = False
+                finally:
+                    if switched_uri and prev_uri:
+                        try:
+                            mlflow.set_tracking_uri(prev_uri)
+                        except Exception as exc:
+                            logger.debug("Failed to restore MLflow tracking URI: %s", exc)
 
     def is_available(self) -> bool:
         """Returns True if the MLflow library is installed and tracker is enabled."""
@@ -94,7 +115,8 @@ class MLflowTracker:
         if tags:
             merged_tags.update({str(k): str(v) for k, v in tags.items()})
 
-        return mlflow.start_run(
+        return _ScopedRunContext(
+            tracking_uri=self.tracking_uri,
             run_name=run_name,
             experiment_id=self._experiment_id,
             tags=merged_tags,
@@ -156,13 +178,15 @@ class MLflowTracker:
                 mlflow.log_dict(data, artifact_file)
                 return
 
-            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-                json.dump(data, f, indent=2)
-                tmp_path = Path(f.name)
-            try:
-                mlflow.log_artifact(str(tmp_path), artifact_path=Path(artifact_file).parent.as_posix() if "/" in artifact_file else None)
-            finally:
-                tmp_path.unlink(missing_ok=True)
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                file_obj = Path(artifact_file)
+                tmp_path = Path(tmp_dir) / file_obj.name
+                tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                parent = file_obj.parent.as_posix()
+                mlflow.log_artifact(
+                    str(tmp_path),
+                    artifact_path=parent if parent not in ("", ".") else None,
+                )
         except Exception as e:
             logger.debug(f"Failed to log dict artifact: {e}")
 
@@ -213,17 +237,18 @@ class MLflowTracker:
             if value is not None:
                 trace_payload[key] = value
 
-        run_name = f"chat_{session_id or 'turn'}_{int(time.time())}"
-        with self.start_run(run_name=run_name, tags={"session_id": session_id or "default"}):
-            self.log_params({
-                "model": model,
-                "user_message_length": len(message),
-                "response_length": len(response),
-            })
-            self.log_metrics(metrics)
+        run_name = f"chat_{session_id or 'turn'}_{time.time_ns()}"
+        with self._lock:
+            with self.start_run(run_name=run_name, tags={"session_id": session_id or "default"}):
+                self.log_params({
+                    "model": model,
+                    "user_message_length": len(message),
+                    "response_length": len(response),
+                })
+                self.log_metrics(metrics)
 
-            # Save query trace JSON
-            self.log_dict(trace_payload, "chat_turn.json")
+                # Save query trace JSON
+                self.log_dict(trace_payload, "chat_turn.json")
 
     def evaluate_rag(
         self,
@@ -294,21 +319,49 @@ class MLflowTracker:
         }
 
         if self.enabled and mlflow is not None:
-            with self.start_run(run_name=f"rag_eval_{int(time.time())}", tags={"eval_type": "rag"}):
-                self.log_params({"eval_samples": count, "top_k": k})
-                self.log_metrics({
-                    "avg_latency_ms": avg_latency_ms,
-                    "keyword_hit_rate": keyword_hit_rate,
-                    "avg_chunks": avg_chunks,
-                    "avg_triples": avg_triples,
-                })
-                self.log_dict(report, "rag_evaluation_report.json")
+            with self._lock:
+                with self.start_run(
+                    run_name=f"rag_eval_{time.time_ns()}", tags={"eval_type": "rag"}
+                ):
+                    self.log_params({"eval_samples": count, "top_k": k})
+                    self.log_metrics({
+                        "avg_latency_ms": avg_latency_ms,
+                        "keyword_hit_rate": keyword_hit_rate,
+                        "avg_chunks": avg_chunks,
+                        "avg_triples": avg_triples,
+                    })
+                    self.log_dict(report, "rag_evaluation_report.json")
 
         return report
 
     def track(self, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        """Decorator to measure and log function execution time and outcomes to MLflow."""
+        """Decorator to measure and log sync or async function execution time and outcomes."""
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+            if inspect.iscoroutinefunction(func):
+                @functools.wraps(func)
+                async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    run_title = name or func.__name__
+                    t0 = time.perf_counter()
+                    success = True
+                    error_str = None
+                    with self.start_run(run_name=run_title):
+                        try:
+                            return await func(*args, **kwargs)
+                        except Exception as e:
+                            success = False
+                            error_str = str(e)
+                            raise
+                        finally:
+                            t1 = time.perf_counter()
+                            latency_ms = (t1 - t0) * 1000.0
+                            self.log_metrics(
+                                {"execution_ms": latency_ms, "success": 1.0 if success else 0.0}
+                            )
+                            if error_str:
+                                self.log_param("error", error_str)
+
+                return async_wrapper
+
             @functools.wraps(func)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
                 run_title = name or func.__name__
@@ -361,6 +414,68 @@ def _extract_context_text(ctx: dict[str, Any]) -> str:
     return "\n".join(parts).lower()
 
 
+class _ScopedRunContext:
+    """Context manager scoping MLflow tracking URI and active run safely."""
+
+    def __init__(
+        self,
+        *,
+        tracking_uri: str | None,
+        run_name: str | None,
+        experiment_id: str | None,
+        tags: dict[str, Any],
+        nested: bool,
+    ) -> None:
+        self._tracking_uri = tracking_uri
+        self._run_name = run_name
+        self._experiment_id = experiment_id
+        self._tags = tags
+        self._nested = nested
+        self._run_cm: Any = None
+        self._prev_uri: str | None = None
+        self._switched_uri = False
+
+    def __enter__(self) -> Any:
+        _MLFLOW_LOCK.acquire()
+        try:
+            if self._tracking_uri:
+                try:
+                    self._prev_uri = mlflow.get_tracking_uri()
+                except Exception:
+                    self._prev_uri = None
+                if self._prev_uri != self._tracking_uri:
+                    mlflow.set_tracking_uri(self._tracking_uri)
+                    self._switched_uri = True
+            self._run_cm = mlflow.start_run(
+                run_name=self._run_name,
+                experiment_id=self._experiment_id,
+                tags=self._tags,
+                nested=self._nested,
+            )
+            return self._run_cm.__enter__()
+        except Exception:
+            if self._switched_uri and self._prev_uri:
+                try:
+                    mlflow.set_tracking_uri(self._prev_uri)
+                except Exception as exc:
+                    logger.debug("Failed to restore MLflow tracking URI: %s", exc)
+            _MLFLOW_LOCK.release()
+            raise
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+        try:
+            if self._run_cm is not None:
+                return self._run_cm.__exit__(exc_type, exc_val, exc_tb)
+            return False
+        finally:
+            if self._switched_uri and self._prev_uri:
+                try:
+                    mlflow.set_tracking_uri(self._prev_uri)
+                except Exception as exc:
+                    logger.debug("Failed to restore MLflow tracking URI: %s", exc)
+            _MLFLOW_LOCK.release()
+
+
 class _NoOpContextManager:
     """Safe no-op context manager when MLflow is disabled or not installed."""
 
@@ -371,16 +486,30 @@ class _NoOpContextManager:
         pass
 
 
-# Global singleton tracker instance
+# Thread-safe tracker registry
+_TRACKERS: dict[tuple[str, str | None], MLflowTracker] = {}
 _default_tracker: MLflowTracker | None = None
 
 
-def get_tracker(experiment_name: str = "synapse_experiments", tracking_uri: str | None = None) -> MLflowTracker:
-    """Returns or creates the default MLflowTracker singleton."""
+def get_tracker(
+    experiment_name: str = "synapse_experiments",
+    tracking_uri: str | None = None,
+) -> MLflowTracker:
+    """Returns or creates a cached MLflowTracker for `(experiment_name, tracking_uri)`."""
     global _default_tracker
-    if _default_tracker is None:
-        _default_tracker = MLflowTracker(experiment_name=experiment_name, tracking_uri=tracking_uri)
-    return _default_tracker
+    resolved_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI")
+    key = (experiment_name, resolved_uri)
+    with _MLFLOW_LOCK:
+        tracker = _TRACKERS.get(key)
+        if tracker is None:
+            tracker = MLflowTracker(
+                experiment_name=experiment_name,
+                tracking_uri=resolved_uri,
+            )
+            _TRACKERS[key] = tracker
+        if _default_tracker is None and experiment_name == "synapse_experiments":
+            _default_tracker = tracker
+        return tracker
 
 
 def track_run(run_name: str | None = None, tags: dict[str, Any] | None = None) -> Any:

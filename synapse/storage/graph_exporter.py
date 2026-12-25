@@ -8,6 +8,22 @@ from typing import Any
 
 from synapse.config import DESIGN_TOKENS
 
+_THREE_JS_SRI = "sha384-qOkzR5Ke/XkQxuGVJ9hpFEpDlcoLtWwVYhnJf06cLIZa2vaIptSqaubivErzmD5O"
+_FORCE_GRAPH_SRI = "sha384-zSKZ615fogcuRjUjE+0YstAo3N/t7PzUvtQu5KGA1iqkmHXsTRst7zP+6573D+hK"
+_SPRITE_TEXT_SRI = "sha384-FxGfi8I/nLfxTlVvya/LZMBK7FefXvieHe2RGSFfjuFleupfwhdNuv68P6VlFi24"
+
+
+def _safe_json_for_html(value: Any, *, indent: int | None = 2) -> str:
+    """Serializes JSON safely for inline <script> embedding, blocking XSS/tag breakouts."""
+    return (
+        json.dumps(value, indent=indent)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
 
 class GraphExporter:
     """Exports knowledge graph state into a standalone 3D WebGL HTML visualizer."""
@@ -24,17 +40,14 @@ class GraphExporter:
         """Converts graph into node and link lists for 3D force simulation."""
         default_palette = DESIGN_TOKENS["palettes"]["zinc"]
 
-        # 1. Any BaseGraphStore or custom store providing get_3d_payload
         if hasattr(graph_source, "get_3d_payload"):
             payload = graph_source.get_3d_payload()
             if isinstance(payload, dict) and "nodes" in payload and "links" in payload:
                 return payload
 
-        # 2. Raw dict containing nodes and links
         if isinstance(graph_source, dict) and "nodes" in graph_source and "links" in graph_source:
             return graph_source
 
-        # 3. NetworkX Graph or wrapper with .graph attribute
         underlying = getattr(graph_source, "graph", graph_source)
         if hasattr(underlying, "nodes") and hasattr(underlying, "edges"):
             nodes: list[dict[str, Any]] = []
@@ -54,11 +67,20 @@ class GraphExporter:
 
             links: list[dict[str, Any]] = []
             for u, v, data in underlying.edges(data=True):
-                links.append({
-                    "source": str(u),
-                    "target": str(v),
-                    "relation": data.get("relation", "CONNECTED_TO"),
-                })
+                rels = data.get("relations")
+                if isinstance(rels, list) and rels:
+                    for rel in rels:
+                        links.append({
+                            "source": str(u),
+                            "target": str(v),
+                            "relation": str(rel),
+                        })
+                else:
+                    links.append({
+                        "source": str(u),
+                        "target": str(v),
+                        "relation": data.get("relation", "CONNECTED_TO"),
+                    })
 
             return {"nodes": nodes, "links": links}
 
@@ -66,18 +88,17 @@ class GraphExporter:
 
     @classmethod
     def render_html(cls, graph_source: Any) -> str:
-        """Renders a self-contained 3D WebGL visualizer HTML string."""
+        """Renders a self-contained 3D WebGL visualizer HTML string (with offline 2D fallback)."""
         payload = cls.to_webgl_json(graph_source)
-        # Escape '</' as '<\/' to prevent </script> breakout XSS when embedded in HTML
-        payload_json = json.dumps(payload, indent=2).replace("</", "<\\/")
-        palettes_json = json.dumps(DESIGN_TOKENS["palettes"], indent=2).replace("</", "<\\/")
+        payload_json = _safe_json_for_html(payload, indent=2)
+        palettes_json = _safe_json_for_html(DESIGN_TOKENS["palettes"], indent=2)
 
-        font_family_js = json.dumps(DESIGN_TOKENS["text"]["font_family"]).replace("</", "<\\/")
-        canvas_bg_js = json.dumps(DESIGN_TOKENS["surface"]["canvas"]).replace("</", "<\\/")
-        panel_bg_js = json.dumps(DESIGN_TOKENS["surface"]["panel"]).replace("</", "<\\/")
-        border_subtle_js = json.dumps(DESIGN_TOKENS["border"]["subtle"]).replace("</", "<\\/")
-        text_primary_js = json.dumps(DESIGN_TOKENS["text"]["primary"]).replace("</", "<\\/")
-        text_secondary_js = json.dumps(DESIGN_TOKENS["text"]["secondary"]).replace("</", "<\\/")
+        font_family_js = _safe_json_for_html(DESIGN_TOKENS["text"]["font_family"], indent=None)
+        canvas_bg_js = _safe_json_for_html(DESIGN_TOKENS["surface"]["canvas"], indent=None)
+        panel_bg_js = _safe_json_for_html(DESIGN_TOKENS["surface"]["panel"], indent=None)
+        border_subtle_js = _safe_json_for_html(DESIGN_TOKENS["border"]["subtle"], indent=None)
+        text_primary_js = _safe_json_for_html(DESIGN_TOKENS["text"]["primary"], indent=None)
+        text_secondary_js = _safe_json_for_html(DESIGN_TOKENS["text"]["secondary"], indent=None)
 
         return f"""<!DOCTYPE html>
 <html lang="en">
@@ -203,11 +224,15 @@ class GraphExporter:
     .empty-state-desc {{
       font-size: 0.78rem; line-height: 1.5; color: {DESIGN_TOKENS["text"]["secondary"]};
     }}
+    #offline-banner {{
+      position: absolute; top: 60px; left: 16px; z-index: 20; display: none;
+      padding: 5px 10px; font-size: 0.72rem; color: #fcd34d;
+    }}
     #graph-viewport {{ position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }}
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/3d-force-graph@1.76.2/dist/3d-force-graph.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/three-spritetext@1.9.0/dist/three-spritetext.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js" integrity="{_THREE_JS_SRI}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://cdn.jsdelivr.net/npm/3d-force-graph@1.76.2/dist/3d-force-graph.min.js" integrity="{_FORCE_GRAPH_SRI}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three-spritetext@1.9.0/dist/three-spritetext.min.js" integrity="{_SPRITE_TEXT_SRI}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 </head>
 <body>
   <div id="header-hud" class="matte-panel">
@@ -215,6 +240,8 @@ class GraphExporter:
     <span class="app-title">Synapse // Knowledge Graph</span>
     <span id="node-count-label" class="node-counter"></span>
   </div>
+
+  <div id="offline-banner" class="matte-panel">Offline 2D fallback (WebGL CDN unavailable)</div>
 
   <div id="control-hud">
     <div class="matte-panel control-item">
@@ -289,11 +316,14 @@ class GraphExporter:
     const btnRecenter = document.getElementById('btn-recenter');
     const btnRefresh = document.getElementById('btn-refresh');
     const emptyStateHud = document.getElementById('empty-state-hud');
+    const offlineBanner = document.getElementById('offline-banner');
 
     let currentPaletteKey = 'zinc';
     let matchedNodeIds = new Set();
     let selectedNode = null;
     let activeFilterType = null;
+    let Graph = null;
+    let draw2DFallback = null;
 
     if (nodeCountLabel) {{
       nodeCountLabel.textContent = '(' + gData.nodes.length + ' nodes, ' + gData.links.length + ' relations)';
@@ -304,7 +334,6 @@ class GraphExporter:
       if (legendBar) legendBar.style.display = 'none';
     }}
 
-    // Deterministic hue generator for unknown dynamic types
     function getDeterministicColor(str) {{
       let hash = 0;
       for (let i = 0; i < str.length; i++) {{
@@ -314,11 +343,9 @@ class GraphExporter:
       return `hsl(${{hue}}, 72%, 60%)`;
     }}
 
-    // Robust color resolution supporting explicit node.color and active theme palettes
     function getNodeColor(node, paletteKey) {{
       const pal = PALETTES[paletteKey] || PALETTES['zinc'] || {{}};
 
-      // 1. If user selected explicit "Developer Custom Colors (.color)"
       if (paletteKey === 'custom') {{
         if (node.color && node.color !== '#71717a' && node.color !== '#94a3b8') {{
           return node.color;
@@ -326,7 +353,6 @@ class GraphExporter:
         return pal[node.type] || getDeterministicColor(node.type || 'Default');
       }}
 
-      // 2. Default Zinc Theme: prioritize explicit custom .color if provided by user!
       if (paletteKey === 'zinc') {{
         if (node.color && node.color !== '#71717a' && node.color !== '#94a3b8') {{
           return node.color;
@@ -335,19 +361,15 @@ class GraphExporter:
         return getDeterministicColor(node.type || 'Default');
       }}
 
-      // 3. For chosen theme palettes (Stone, Basalt, Neon):
-      // Apply theme palette for the entity type!
       if (pal && pal[node.type]) {{
         return pal[node.type];
       }}
-      // If node has an explicit custom color, honor it
       if (node.color && node.color !== '#71717a' && node.color !== '#94a3b8') {{
         return node.color;
       }}
       return pal['Default'] || getDeterministicColor(node.type || 'Default');
     }}
 
-    // Dynamic legend generation based on actual types present in the graph
     function syncLegend() {{
       if (!legendBar) return;
       legendBar.innerHTML = '';
@@ -394,7 +416,6 @@ class GraphExporter:
       }});
     }}
 
-    // Apply palette to all nodes in the 3D scene
     function applyPalette(paletteKey) {{
       currentPaletteKey = paletteKey;
       syncLegend();
@@ -408,9 +429,9 @@ class GraphExporter:
           }}
         }}
       }});
+      if (draw2DFallback) draw2DFallback();
     }}
 
-    // Search and highlight logic
     function performSearch(query) {{
       const q = query.trim().toLowerCase();
       matchedNodeIds.clear();
@@ -436,18 +457,16 @@ class GraphExporter:
           }}
         }});
         syncLegend();
+        if (draw2DFallback) draw2DFallback();
         return;
       }}
 
-      let firstMatch = null;
       gData.nodes.forEach(node => {{
         const nameMatch = (node.name || '').toLowerCase().includes(q);
         const idMatch = (node.id || '').toLowerCase().includes(q);
         const typeMatch = (node.type || '').toLowerCase().includes(q);
-
         if (nameMatch || idMatch || typeMatch) {{
           matchedNodeIds.add(node.id);
-          if (!firstMatch) firstMatch = node;
         }}
       }});
 
@@ -464,7 +483,6 @@ class GraphExporter:
             node.__mesh.material.transparent = false;
             node.__mesh.material.opacity = 1.0;
             node.__mesh.scale.set(1.4, 1.4, 1.4);
-            // Highlight color
             node.__mesh.material.color.set('#38bdf8');
           }} else {{
             node.__mesh.material.transparent = true;
@@ -482,11 +500,11 @@ class GraphExporter:
           }}
         }}
       }});
+      if (draw2DFallback) draw2DFallback();
     }}
 
-    // Fly camera smoothly to a target node
     function flyToNode(node) {{
-      if (!node) return;
+      if (!node || !Graph) return;
       const x = node.x || 0;
       const y = node.y || 0;
       const z = node.z || 0;
@@ -501,7 +519,6 @@ class GraphExporter:
       );
     }}
 
-    // Display interactive node details card
     function showNodeCard(node) {{
       if (!nodeCard || !node) return;
       selectedNode = node;
@@ -511,7 +528,6 @@ class GraphExporter:
       const col = getNodeColor(node, currentPaletteKey);
       document.getElementById('card-dot').style.backgroundColor = col;
 
-      // Find relations
       const rels = [];
       gData.links.forEach(l => {{
         const srcId = typeof l.source === 'object' ? l.source.id : l.source;
@@ -540,63 +556,147 @@ class GraphExporter:
       nodeCard.style.display = 'flex';
     }}
 
-    // Initialize ForceGraph3D
-    const Graph = ForceGraph3D()(viewport)
-      .graphData(gData)
-      .backgroundColor(canvasBg)
-      .nodeThreeObject(node => {{
-        const group = new THREE.Group();
-        const radius = Math.max(2.8, (node.val || 4) * 0.7);
-        const sphereGeo = new THREE.SphereGeometry(radius, 18, 18);
+    function init2DFallback() {{
+      if (offlineBanner && gData.nodes.length > 0) offlineBanner.style.display = 'block';
+      const canvas = document.createElement('canvas');
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      viewport.appendChild(canvas);
 
-        const initialColor = getNodeColor(node, currentPaletteKey);
-        const sphereMat = new THREE.MeshLambertMaterial({{
-          color: initialColor,
-          transparent: true,
-          opacity: 1.0,
+      const pos = new Map();
+      const layout = () => {{
+        const w = viewport.clientWidth || window.innerWidth;
+        const h = viewport.clientHeight || window.innerHeight;
+        canvas.width = w;
+        canvas.height = h;
+        const cx = w / 2;
+        const cy = h / 2;
+        const r = Math.max(80, Math.min(w, h) * 0.33);
+        const nCount = Math.max(1, gData.nodes.length);
+        gData.nodes.forEach((n, idx) => {{
+          const angle = (2 * Math.PI * idx) / nCount;
+          pos.set(n.id, {{ x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle) }});
         }});
-        const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
-        group.add(sphereMesh);
+      }};
 
-        const sprite = new SpriteText(node.name || node.id);
-        sprite.material.depthWrite = false;
-        sprite.color = textSec;
-        sprite.textHeight = 3.0;
-        sprite.fontFace = fontName;
-        sprite.position.y = - (radius + 3.0);
-        group.add(sprite);
+      draw2DFallback = () => {{
+        layout();
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.fillStyle = canvasBg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        node.__mesh = sphereMesh;
-        node.__sprite = sprite;
-        node.__radius = radius;
-        return group;
-      }})
-      .linkLabel(link => link.relation || '')
-      .linkColor(() => borderSubtle)
-      .linkWidth(0.8)
-      .linkOpacity(0.5)
-      .onNodeClick(node => {{
-        flyToNode(node);
-        showNodeCard(node);
-      }})
-      .onNodeHover(node => {{
-        viewport.style.cursor = node ? 'pointer' : 'default';
-      }})
-      .onBackgroundClick(() => {{
-        if (nodeCard) nodeCard.style.display = 'none';
+        ctx.strokeStyle = borderSubtle;
+        ctx.lineWidth = 1;
+        gData.links.forEach(l => {{
+          const s = pos.get(typeof l.source === 'object' ? l.source.id : l.source);
+          const t = pos.get(typeof l.target === 'object' ? l.target.id : l.target);
+          if (!s || !t) return;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(t.x, t.y);
+          ctx.stroke();
+        }});
+
+        gData.nodes.forEach(n => {{
+          const p = pos.get(n.id);
+          if (!p) return;
+          const isMatched = matchedNodeIds.size === 0 || matchedNodeIds.has(n.id);
+          const col = isMatched ? (matchedNodeIds.size > 0 ? '#38bdf8' : getNodeColor(n, currentPaletteKey)) : '#3f3f46';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, isMatched ? 7 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = col;
+          ctx.fill();
+          if (isMatched) {{
+            ctx.fillStyle = textPri;
+            ctx.font = '11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(n.name || n.id, p.x, p.y + 18);
+          }}
+        }});
+      }};
+
+      canvas.addEventListener('click', (e) => {{
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        let hit = null;
+        for (const n of gData.nodes) {{
+          const p = pos.get(n.id);
+          if (p && Math.hypot(p.x - x, p.y - y) <= 12) {{
+            hit = n;
+            break;
+          }}
+        }}
+        if (hit) showNodeCard(hit);
+        else if (nodeCard) nodeCard.style.display = 'none';
       }});
 
-    // Initialize legend
+      window.addEventListener('resize', draw2DFallback);
+      draw2DFallback();
+    }}
+
+    if (typeof ForceGraph3D === 'function' && typeof THREE !== 'undefined') {{
+      Graph = ForceGraph3D()(viewport)
+        .graphData(gData)
+        .backgroundColor(canvasBg)
+        .nodeThreeObject(node => {{
+          const group = new THREE.Group();
+          const radius = Math.max(2.8, (node.val || 4) * 0.7);
+          const sphereGeo = new THREE.SphereGeometry(radius, 18, 18);
+
+          const initialColor = getNodeColor(node, currentPaletteKey);
+          const sphereMat = new THREE.MeshLambertMaterial({{
+            color: initialColor,
+            transparent: true,
+            opacity: 1.0,
+          }});
+          const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+          group.add(sphereMesh);
+
+          if (typeof SpriteText === 'function') {{
+            const sprite = new SpriteText(node.name || node.id);
+            sprite.material.depthWrite = false;
+            sprite.color = textSec;
+            sprite.textHeight = 3.0;
+            sprite.fontFace = fontName;
+            sprite.position.y = - (radius + 3.0);
+            group.add(sprite);
+            node.__sprite = sprite;
+          }}
+
+          node.__mesh = sphereMesh;
+          node.__radius = radius;
+          return group;
+        }})
+        .linkLabel(link => link.relation || '')
+        .linkColor(() => borderSubtle)
+        .linkWidth(0.8)
+        .linkOpacity(0.5)
+        .onNodeClick(node => {{
+          flyToNode(node);
+          showNodeCard(node);
+        }})
+        .onNodeHover(node => {{
+          viewport.style.cursor = node ? 'pointer' : 'default';
+        }})
+        .onBackgroundClick(() => {{
+          if (nodeCard) nodeCard.style.display = 'none';
+        }});
+
+      setTimeout(() => Graph.zoomToFit(800, 35), 450);
+    }} else {{
+      init2DFallback();
+    }}
+
     syncLegend();
 
-    // Event Listener 1: Palette / Theme Switcher
     if (paletteSelect) {{
       paletteSelect.addEventListener('change', (e) => {{
         applyPalette(e.target.value);
       }});
     }}
 
-    // Event Listener 2: Real-time Search Input
     if (searchInput) {{
       searchInput.addEventListener('input', (e) => {{
         performSearch(e.target.value);
@@ -620,7 +720,6 @@ class GraphExporter:
       }});
     }}
 
-    // Global shortcut: ⌘K or Ctrl+K to focus search
     window.addEventListener('keydown', (e) => {{
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {{
         e.preventDefault();
@@ -631,10 +730,10 @@ class GraphExporter:
       }}
     }});
 
-    // Event Listener 3: Recenter & Refresh Buttons
     if (btnRecenter) {{
       btnRecenter.addEventListener('click', () => {{
-        Graph.zoomToFit(800, 35);
+        if (Graph) Graph.zoomToFit(800, 35);
+        else if (draw2DFallback) draw2DFallback();
       }});
     }}
     if (btnRefresh) {{
@@ -643,16 +742,12 @@ class GraphExporter:
       }});
     }}
 
-    // Event Listener 4: Close card
     const cardCloseBtn = document.getElementById('card-close-btn');
     if (cardCloseBtn) {{
       cardCloseBtn.addEventListener('click', () => {{
         if (nodeCard) nodeCard.style.display = 'none';
       }});
     }}
-
-    // Initial Zoom to Fit
-    setTimeout(() => Graph.zoomToFit(800, 35), 450);
   </script>
 </body>
 </html>"""

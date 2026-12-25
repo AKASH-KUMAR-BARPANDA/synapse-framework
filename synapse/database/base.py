@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-from langchain_core.documents import Document
+from synapse.types import Document
 
 
 class BaseVectorDB(ABC):
@@ -21,15 +21,7 @@ class BaseVectorDB(ABC):
         documents: list[Document],
         embeddings: list[list[float]] | None = None,
     ) -> list[str]:
-        """Upserts a list of LangChain Document objects into the vector database.
-
-        Args:
-            documents: List of Document instances with page_content and metadata.
-            embeddings: Optional precomputed vector embeddings.
-
-        Returns:
-            List of generated or assigned document ID strings.
-        """
+        """Upserts a list of Document objects into the vector database."""
 
     @abstractmethod
     def similarity_search(
@@ -39,17 +31,7 @@ class BaseVectorDB(ABC):
         filter_dict: dict[str, Any] | None = None,
         query_embedding: list[float] | None = None,
     ) -> list[Document]:
-        """Performs semantic similarity search for a query string.
-
-        Args:
-            query: Natural language query string.
-            k: Maximum number of nearest neighbors to return.
-            filter_dict: Optional metadata filter dictionary.
-            query_embedding: Optional precomputed query embedding vector.
-
-        Returns:
-            List of top-k closest Document instances.
-        """
+        """Performs semantic similarity search for a query string."""
 
     @abstractmethod
     def count(self) -> int:
@@ -58,6 +40,14 @@ class BaseVectorDB(ABC):
     @abstractmethod
     def clear(self) -> None:
         """Clears all records in the collection/index."""
+
+    def delete(self, ids: list[str]) -> int:
+        """Deletes document records by ID where supported by the backend."""
+        return 0
+
+    def close(self) -> None:
+        """Releases any underlying client connections or file locks."""
+        return
 
 
 __all__ = ["BaseVectorDB"]

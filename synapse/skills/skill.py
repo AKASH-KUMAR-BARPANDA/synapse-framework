@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 try:
     import yaml
@@ -122,33 +125,40 @@ class Skill:
         body = text
 
         # Check for YAML frontmatter block: --- ... ---
-        if text.startswith("---"):
-            parts = text.split("---", 2)
-            if len(parts) >= 3:
-                raw_yaml = parts[1].strip()
-                body = parts[2].strip()
-                if yaml:
-                    try:
-                        parsed = yaml.safe_load(raw_yaml)
-                        if isinstance(parsed, dict):
-                            frontmatter = parsed
-                    except Exception:
-                        pass  # nosec B110
-                else:
-                    # Fallback simple line parser if PyYAML is not present
-                    for line in raw_yaml.splitlines():
-                        if ":" in line:
-                            k, v = line.split(":", 1)
-                            val_str = v.strip()
-                            if val_str.startswith("[") and val_str.endswith("]"):
-                                inner = val_str[1:-1].strip()
-                                frontmatter[k.strip()] = (
-                                    [item.strip().strip("\"'") for item in inner.split(",") if item.strip()]
-                                    if inner
-                                    else []
-                                )
-                            else:
-                                frontmatter[k.strip()] = val_str.strip("\"'")
+        fm_match = re.match(
+            r"^---\s*\r?\n(.*?)\r?\n---(?:\s*\r?\n([\s\S]*)|\s*$)",
+            text,
+            re.DOTALL,
+        )
+        if fm_match:
+            raw_yaml = fm_match.group(1).strip()
+            body = (fm_match.group(2) or "").strip()
+            if yaml:
+                try:
+                    parsed = yaml.safe_load(raw_yaml)
+                    if isinstance(parsed, dict):
+                        frontmatter = parsed
+                except Exception as exc:
+                    logger.debug("Failed to parse YAML skill frontmatter: %s", exc)
+            else:
+                # Fallback simple line parser if PyYAML is not present
+                for line in raw_yaml.splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        val_str = v.strip()
+                        if val_str.startswith("[") and val_str.endswith("]"):
+                            inner = val_str[1:-1].strip()
+                            frontmatter[k.strip()] = (
+                                [
+                                    item.strip().strip("\"'")
+                                    for item in inner.split(",")
+                                    if item.strip()
+                                ]
+                                if inner
+                                else []
+                            )
+                        else:
+                            frontmatter[k.strip()] = val_str.strip("\"'")
 
         # Infer name if not specified
         resolved_name = (
@@ -249,14 +259,14 @@ def makeskills(
     tools: list[Any] | None = None,
     tags: list[str] | None = None,
     **metadata: Any,
-) -> Skill:
-    """Factory function for creating or loading a Synapse Skill.
+) -> Any:
+    """Factory function for creating or loading a Synapse Skill (or list from a directory).
 
-    Accepts a filepath (.md or .txt), raw markdown string, or existing Skill instance.
+    Accepts a filepath (.md or .txt), directory path, raw markdown string, or existing Skill.
 
     Args:
-        prompt: File path (str or Path) to a markdown file, raw markdown instructions,
-            or an existing Skill object.
+        prompt: File path (str or Path) to a markdown file or directory of skills,
+            raw markdown instructions, or an existing Skill object.
         name: Optional explicit skill name.
         description: Optional summary of the skill's purpose.
         tools: Optional list of callables or connector tools.
@@ -264,7 +274,8 @@ def makeskills(
         **metadata: Additional keyword attributes stored on the skill.
 
     Returns:
-        A fully initialized Skill instance.
+        A fully initialized Skill instance (or list of Skills when given a directory
+        with multiple skill files).
 
     Example:
         ```python
@@ -294,6 +305,13 @@ def makeskills(
         return prompt
 
     if isinstance(prompt, Path):
+        if prompt.is_dir():
+            discovered = SkillRegistry.discover(prompt, include_all_markdown=True).list()
+            if not discovered:
+                raise FileNotFoundError(
+                    f"No skill markdown files found in directory: {prompt.resolve()}"
+                )
+            return discovered[0] if len(discovered) == 1 else discovered
         return Skill.from_file(
             file_path=prompt,
             name=name,
@@ -303,18 +321,32 @@ def makeskills(
             **metadata,
         )
 
-    # String input: check if it points to an existing file
+    # String input: check if it points to an existing file or directory
     raw_str = str(prompt).strip()
-    candidate_path = Path(raw_str)
-    if candidate_path.exists() and candidate_path.is_file():
-        return Skill.from_file(
-            file_path=candidate_path,
-            name=name,
-            description=description,
-            tools=tools,
-            tags=tags,
-            **metadata,
-        )
+    if raw_str and "\n" not in raw_str and len(raw_str) <= 512:
+        try:
+            candidate_path = Path(raw_str)
+            if candidate_path.exists():
+                if candidate_path.is_file():
+                    return Skill.from_file(
+                        file_path=candidate_path,
+                        name=name,
+                        description=description,
+                        tools=tools,
+                        tags=tags,
+                        **metadata,
+                    )
+                if candidate_path.is_dir():
+                    discovered = SkillRegistry.discover(
+                        candidate_path, include_all_markdown=True
+                    ).list()
+                    if not discovered:
+                        raise FileNotFoundError(
+                            f"No skill markdown files found in directory: {candidate_path.resolve()}"
+                        )
+                    return discovered[0] if len(discovered) == 1 else discovered
+        except OSError:
+            pass
 
     # Otherwise treat as markdown text
     return Skill.from_markdown(
@@ -455,17 +487,25 @@ class SkillRegistry:
         return len(self._skills)
 
     @classmethod
-    def discover(cls, directory: str | Path) -> SkillRegistry:
-        """Scans a directory recursively for SKILL.md files and registers them."""
+    def discover(
+        cls,
+        directory: str | Path,
+        *,
+        include_all_markdown: bool = False,
+    ) -> SkillRegistry:
+        """Scans a directory recursively for skill markdown files and registers them."""
         reg = cls()
         dir_path = Path(directory)
         if dir_path.exists() and dir_path.is_dir():
-            for f in dir_path.rglob("*.md"):
-                if f.name.upper() == "SKILL.MD" or f.name.endswith(".skill.md"):
+            for f in sorted(dir_path.rglob("*.md")):
+                if not f.is_file():
+                    continue
+                is_named_skill = f.name.upper() == "SKILL.MD" or f.name.endswith(".skill.md")
+                if is_named_skill or (include_all_markdown and f.name.lower() != "readme.md"):
                     try:
                         reg.register(Skill.from_file(f))
-                    except Exception:
-                        pass  # nosec B110
+                    except Exception as exc:
+                        logger.warning("Failed to load skill from '%s': %s", f, exc)
         return reg
 
 

@@ -8,7 +8,21 @@ import re
 from abc import ABC, abstractmethod
 from typing import Any
 
-from langchain_core.documents import Document
+try:
+    from synapse.types import Document
+except ImportError:
+    try:
+        from langchain_core.documents import Document
+    except ImportError:
+        from dataclasses import dataclass, field
+
+        @dataclass
+        class Document:  # type: ignore[no-redef]
+            """Minimal pure-Python Document fallback when synapse.types/langchain_core is absent."""
+
+            page_content: str
+            metadata: dict[str, Any] = field(default_factory=dict)
+            id: str | None = None
 
 
 class BaseConnector(ABC):

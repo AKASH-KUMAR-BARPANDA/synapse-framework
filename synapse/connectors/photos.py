@@ -3,15 +3,58 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 
 from synapse.connectors.base import BaseConnector
 from synapse.oauth.google import GoogleOAuthService
 
+logger = logging.getLogger("synapse.connectors.photos")
+
 PHOTOS_READONLY_SCOPE = (
     "https://www.googleapis.com/auth/photoslibrary.readonly"
 )
+
+_PHOTOS_CONTENT_CATEGORIES: dict[str, str] = {
+    "landscape": "LANDSCAPES",
+    "landscapes": "LANDSCAPES",
+    "scenery": "LANDSCAPES",
+    "receipt": "RECEIPTS",
+    "receipts": "RECEIPTS",
+    "city": "CITYSCAPES",
+    "cityscape": "CITYSCAPES",
+    "cityscapes": "CITYSCAPES",
+    "landmark": "LANDMARKS",
+    "landmarks": "LANDMARKS",
+    "selfie": "SELFIES",
+    "selfies": "SELFIES",
+    "people": "PEOPLE",
+    "person": "PEOPLE",
+    "pet": "PETS",
+    "pets": "PETS",
+    "dog": "PETS",
+    "cat": "PETS",
+    "wedding": "WEDDINGS",
+    "weddings": "WEDDINGS",
+    "birthday": "BIRTHDAYS",
+    "birthdays": "BIRTHDAYS",
+    "document": "DOCUMENTS",
+    "documents": "DOCUMENTS",
+    "travel": "TRAVEL",
+    "animal": "ANIMALS",
+    "animals": "ANIMALS",
+    "food": "FOOD",
+    "sport": "SPORT",
+    "sports": "SPORT",
+    "night": "NIGHT",
+    "house": "HOUSES",
+    "houses": "HOUSES",
+    "garden": "GARDENS",
+    "gardens": "GARDENS",
+    "flower": "FLOWERS",
+    "flowers": "FLOWERS",
+}
 
 
 class GooglePhotosConnector(BaseConnector):
@@ -108,9 +151,12 @@ class GooglePhotosConnector(BaseConnector):
         query: str = "",
         max_results: int = 10,
     ) -> list[dict[str, Any]]:
-        """Searches media items via Google Photos Library API."""
+        """Searches media items via Google Photos Library API, honoring query filters."""
         if not self.is_authenticated():
             return []
+
+        limit = max(1, min(int(max_results), 50))
+        needle = (query or "").strip().lower()
 
         try:
             service = self.oauth.get_service(
@@ -118,26 +164,53 @@ class GooglePhotosConnector(BaseConnector):
                 version="v1",
                 scopes=[PHOTOS_READONLY_SCOPE],
             )
-            body: dict[str, Any] = {"pageSize": max(1, min(max_results, 50))}
+            matched_categories = [
+                cat
+                for kw, cat in _PHOTOS_CONTENT_CATEGORIES.items()
+                if needle and kw in needle.split()
+            ]
+            body: dict[str, Any] = {
+                "pageSize": min(100, max(limit * 3, 25)) if needle else limit
+            }
+            if matched_categories:
+                body["filters"] = {
+                    "contentFilter": {
+                        "includedContentCategories": list(
+                            dict.fromkeys(matched_categories)
+                        )
+                    }
+                }
+
             response = service.mediaItems().search(body=body).execute()
-            items = response.get("mediaItems", [])
+            items = response.get("mediaItems", []) or []
 
             results: list[dict[str, Any]] = []
             for item in items:
+                filename = str(item.get("filename", "Photo") or "Photo")
+                desc = str(item.get("description", "") or "")
+                mime_type = str(item.get("mimeType", "") or "")
+                creation_time = str(
+                    (item.get("mediaMetadata") or {}).get("creationTime", "") or ""
+                )
+                if needle and not matched_categories:
+                    searchable = f"{filename} {desc} {mime_type} {creation_time}".lower()
+                    if needle not in searchable:
+                        continue
                 results.append({
                     "id": item.get("id", ""),
-                    "title": item.get("filename", "Photo"),
+                    "title": filename,
                     "url": item.get("productUrl", ""),
-                    "mime_type": item.get("mimeType", ""),
-                    "date": (
-                        item.get("mediaMetadata", {}).get("creationTime", "")
-                    ),
-                    "description": item.get("description", ""),
+                    "mime_type": mime_type,
+                    "date": creation_time,
+                    "description": desc,
                     "type": "Photo",
                 })
+                if len(results) >= limit:
+                    break
             return results
-        except Exception:
-            return []
+        except Exception as exc:
+            logger.warning("Google Photos search failed: %s", exc)
+            raise RuntimeError(f"Google Photos search failed: {exc}") from exc
 
 
 # Developer-friendly alias matching user request

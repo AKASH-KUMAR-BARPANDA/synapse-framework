@@ -32,6 +32,18 @@ DEFAULT_CHUNK_OVERLAP: int = int(os.getenv("SYNAPSE_CHUNK_OVERLAP", "30"))
 DEFAULT_CHROMA_COLLECTION: str = "synapse_memory"
 DEFAULT_TOP_K: int = int(os.getenv("SYNAPSE_TOP_K", "3"))
 
+# Default API / Security settings
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+    "http://127.0.0.1",
+    "http://localhost",
+)
+DEFAULT_CORS_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+DEFAULT_MAX_UPLOAD_BYTES: int = 256 * 1024  # 256 KiB cap for uploaded credential files
+
 # Design Tokens: Solid Matte / Zinc Specification
 DESIGN_TOKENS: dict[str, Any] = {
     "surface": {

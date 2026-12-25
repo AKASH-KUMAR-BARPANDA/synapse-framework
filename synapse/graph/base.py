@@ -8,6 +8,16 @@ from collections import deque
 from typing import Any
 
 
+def _get_turbo() -> Any | None:
+    """Safely resolves the optional Rust accelerator module when available."""
+    try:
+        from synapse._accel import get_turbo
+
+        return get_turbo()
+    except ImportError:
+        return None
+
+
 class BaseGraphStore(ABC):
     """Abstract interface that all Synapse knowledge graph backends must implement.
 
@@ -72,9 +82,6 @@ class BaseGraphStore(ABC):
         meta = dict(metadata or {})
         meta.update(kwargs)
         if target is not None:
-            # 3 positional args: source, target_or_rel, target
-            # e.g., add_edge("alice", "WORKS_AT", "synapse") -> relation="WORKS_AT", target="synapse"
-            # or add_edge("alice", "synapse", "WORKS_AT") -> relation="WORKS_AT", target="synapse"
             if target_or_rel.isupper() and not target.isupper():
                 actual_rel = target_or_rel
                 actual_target = target
@@ -90,7 +97,6 @@ class BaseGraphStore(ABC):
                 metadata=meta,
             )
         else:
-            # 2 positional args: source, target
             self.add_relation(
                 source=source,
                 relation=relation,
@@ -99,7 +105,6 @@ class BaseGraphStore(ABC):
                 target_type=target_type,
                 metadata=meta,
             )
-
 
     @abstractmethod
     def find_relation_for(self, entity: str) -> list[str]:
@@ -149,6 +154,14 @@ class BaseGraphStore(ABC):
         q = (query or "").strip()
         if not q:
             return []
+
+        turbo = _get_turbo()
+        if turbo is not None and hasattr(turbo, "extract_query_terms"):
+            try:
+                return list(turbo.extract_query_terms(q))
+            except (UnicodeEncodeError, ValueError):
+                pass
+
         terms: list[str] = []
         seen: set[str] = set()
         tokens = re.findall(r"\b[a-zA-Z0-9_.@-]+\b", q.lower())
@@ -175,7 +188,9 @@ class BaseGraphStore(ABC):
         for t in triples:
             parts = t.split(" -> ")
             if len(parts) == 3:
-                results.append({"source": parts[0].strip(), "relation": parts[1].strip(), "target": parts[2].strip()})
+                results.append(
+                    {"source": parts[0].strip(), "relation": parts[1].strip(), "target": parts[2].strip()}
+                )
             else:
                 results.append({"triple": t, "relation": t, "target": t})
         return results
@@ -208,6 +223,10 @@ class BaseGraphStore(ABC):
 
     def save(self) -> None:
         """Persists state to storage if applicable."""
+
+    def close(self) -> None:
+        """Releases any database connections or file handles."""
+        return
 
 
 __all__ = ["BaseGraphStore"]

@@ -13,6 +13,8 @@ import httpx
 from synapse.config import DEFAULT_GEMINI_MODEL, DEFAULT_TEMPERATURE
 from synapse.models.base import BaseModelProvider
 
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
 
 class GeminiModel(BaseModelProvider):
     """Google Gemini language model provider (e.g. gemini-3.5-flash, gemini-flash-latest).
@@ -29,6 +31,7 @@ class GeminiModel(BaseModelProvider):
         model: str = DEFAULT_GEMINI_MODEL,
         temperature: float = DEFAULT_TEMPERATURE,
         timeout: float = 60.0,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """Initializes the Gemini model provider.
 
@@ -37,8 +40,13 @@ class GeminiModel(BaseModelProvider):
             model: Gemini model identifier. Defaults to DEFAULT_GEMINI_MODEL ('gemini-3.5-flash').
             temperature: Sampling temperature. Defaults to 0.1.
             timeout: HTTP request timeout in seconds. Defaults to 60.0.
+            http_client: Optional pre-configured httpx.AsyncClient to reuse.
         """
-        super().__init__(model_name=model, temperature=temperature)
+        super().__init__(
+            model_name=model,
+            temperature=temperature,
+            http_client=http_client,
+        )
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self.base_url = "https://generativelanguage.googleapis.com/v1beta/models"
         self.timeout = timeout
@@ -46,21 +54,26 @@ class GeminiModel(BaseModelProvider):
     def _convert_messages(
         self, messages: list[dict[str, str]]
     ) -> tuple[str | None, list[dict[str, Any]]]:
-        system_instruction: str | None = None
+        system_parts: list[str] = []
         contents: list[dict[str, Any]] = []
 
         for msg in messages:
             role = msg.get("role", "user")
             content = msg.get("content", "")
             if role == "system":
-                system_instruction = content
+                if content:
+                    system_parts.append(str(content))
             else:
                 gemini_role = "model" if role == "assistant" else "user"
-                contents.append({
-                    "role": gemini_role,
-                    "parts": [{"text": content}],
-                })
+                if contents and contents[-1]["role"] == gemini_role:
+                    contents[-1]["parts"].append({"text": content})
+                else:
+                    contents.append({
+                        "role": gemini_role,
+                        "parts": [{"text": content}],
+                    })
 
+        system_instruction = "\n\n".join(system_parts) if system_parts else None
         return system_instruction, contents
 
     async def chat_stream(
@@ -84,9 +97,11 @@ class GeminiModel(BaseModelProvider):
 
         for attempt in range(4):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with self._managed_http_client(
+                    httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+                ) as client:
                     async with client.stream("POST", url, headers=headers, json=payload) as stream:
-                        if stream.status_code in (400, 401, 403):
+                        if stream.status_code in (401, 403):
                             yield "Gemini authentication failed: Please verify your Google Gemini API key."
                             return
                         if stream.status_code in (503, 429) and attempt < 3:
@@ -97,7 +112,7 @@ class GeminiModel(BaseModelProvider):
                             err_msg = ""
                             try:
                                 err_data = json.loads(err_body.decode("utf-8", errors="replace"))
-                                err_msg = err_data.get("error", {}).get("message", "")
+                                err_msg = (err_data.get("error") or {}).get("message", "")
                             except Exception:
                                 pass  # nosec B110
                             if stream.status_code == 429:
@@ -112,14 +127,13 @@ class GeminiModel(BaseModelProvider):
                             data_str = line[6:].strip()
                             try:
                                 data = json.loads(data_str)
-                                candidates = data.get("candidates", [])
-                                if candidates:
-                                    parts = (
-                                        candidates[0]
-                                        .get("content", {})
-                                        .get("parts", [])
-                                    )
+                                candidates = data.get("candidates") or []
+                                if candidates and isinstance(candidates[0], dict):
+                                    content_obj = candidates[0].get("content") or {}
+                                    parts = content_obj.get("parts") or []
                                     for part in parts:
+                                        if not isinstance(part, dict):
+                                            continue
                                         text = part.get("text", "")
                                         if text:
                                             yield text
@@ -156,17 +170,22 @@ class GeminiModel(BaseModelProvider):
 
         for attempt in range(4):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with self._managed_http_client(
+                    httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+                ) as client:
                     res = await client.post(url, headers=headers, json=payload)
                     if res.status_code in (503, 429) and attempt < 3:
                         await asyncio.sleep(1.0 * (attempt + 1))
                         continue
                     res.raise_for_status()
                     data = res.json()
-                    candidates = data.get("candidates", [])
-                    if candidates:
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        return "".join(p.get("text", "") for p in parts).strip()
+                    candidates = data.get("candidates") or []
+                    if candidates and isinstance(candidates[0], dict):
+                        content_obj = candidates[0].get("content") or {}
+                        parts = content_obj.get("parts") or []
+                        return "".join(
+                            p.get("text", "") for p in parts if isinstance(p, dict)
+                        ).strip()
                     return ""
             except Exception as e:
                 if attempt < 3:
@@ -210,13 +229,16 @@ class GeminiModel(BaseModelProvider):
                 "generationConfig": {"temperature": 0.0},
             }
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with self._managed_http_client(
+                    httpx.AsyncClient, _REAL_ASYNC_CLIENT, timeout=self.timeout
+                ) as client:
                     res = await client.post(url, headers=headers, json=payload)
                     if res.status_code == 200:
                         data = res.json()
                         candidates = data.get("candidates") or []
                         if candidates and isinstance(candidates[0], dict):
-                            parts = candidates[0].get("content", {}).get("parts") or []
+                            content_obj = candidates[0].get("content") or {}
+                            parts = content_obj.get("parts") or []
                             fc_pairs: list[tuple[str, Any]] = []
                             has_fc = False
                             for part in parts:

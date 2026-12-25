@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any
 
-from langchain_core.documents import Document
+try:
+    from synapse.types import Document
+except ImportError:
+    try:
+        from langchain_core.documents import Document
+    except ImportError:
+        from dataclasses import dataclass, field
+
+        @dataclass
+        class Document:  # type: ignore[no-redef]
+            """Minimal pure-Python Document fallback when synapse.types/langchain_core is absent."""
+
+            page_content: str
+            metadata: dict[str, Any] = field(default_factory=dict)
+            id: str | None = None
 
 from synapse.connectors.base import BaseConnector
 from synapse.oauth.google import GoogleOAuthService
@@ -216,8 +232,23 @@ class GmailConnector(BaseConnector):
         tool_name: str,
         record: dict[str, Any],
     ) -> list[Document]:
-        """Chunks an email record with rich unread metadata."""
-        email_id = str(record.get("id", ""))
+        """Chunks an email record with DocumentChunker and rich unread metadata."""
+        email_id = str(
+            record.get("id")
+            or hashlib.sha256(
+                json.dumps(record, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()[:12]
+        )
+        normalized_record = {**record, "id": email_id}
+        try:
+            from synapse.rag.chunker import DocumentChunker
+
+            chunks = DocumentChunker().chunk_email(normalized_record)
+            if chunks:
+                return chunks
+        except ImportError:
+            pass
+
         subject = str(record.get("subject", "No Subject")).strip()
         sender = str(
             record.get("from") or record.get("sender") or "Unknown Sender"
