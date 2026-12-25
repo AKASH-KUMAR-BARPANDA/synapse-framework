@@ -1,0 +1,32 @@
+[package]
+name = "synapse-turbo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Native Rust/PyO3 acceleration engine for synapse-framework[turbo]"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework"
+keywords = ["synapse", "rag", "bm25", "vector-search", "knowledge-graph"]
+categories = ["science", "algorithms", "text-processing"]
+
+[lib]
+name = "synapse_turbo"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+memchr = "2.7"
+pyo3 = { version = "0.24", features = ["abi3-py310"] }
+rayon = "1.10"
+regex = "1.11"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
