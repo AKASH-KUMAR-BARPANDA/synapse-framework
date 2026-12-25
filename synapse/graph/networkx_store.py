@@ -69,14 +69,21 @@ class NetworkXGraph(BaseGraphStore):
         self.palette = palette or PALETTE
         self.graph: Any = nx.DiGraph()
         self._lower_node_map: dict[str, str] = {}
+        self._indexed_node_count: int = 0
+        self._indexed_edge_count: int = 0
         self._lock = threading.RLock()
         self._mutation_seq: int = 0
         self._has_multi_relations: bool = False
         self._turbo_graph: Any | None = None
-        self._turbo_synced_state: tuple[int, int, int, int] = (-1, -1, -1, -1)
+        self._turbo_synced_state: tuple[int, int, int, int, int] = (-1, -1, -1, -1, -1)
 
         if self.filepath:
             self.load()
+
+    def _invalidate_turbo(self) -> None:
+        """Clears cached TurboGraph state so the next query rebuilds from `self.graph`."""
+        self._turbo_graph = None
+        self._turbo_synced_state = (-1, -1, -1, -1, -1)
 
     def _rebuild_indices(self) -> None:
         """Rebuilds lowercase lookup and multi-relation tracking from `self.graph`."""
@@ -85,10 +92,22 @@ class NetworkXGraph(BaseGraphStore):
             name = str(n)
             lower_map.setdefault(name.lower(), name)
         self._lower_node_map = lower_map
-        self._has_multi_relations = any(
+        self._indexed_node_count = int(self.graph.number_of_nodes())
+        self._indexed_edge_count = int(self.graph.number_of_edges())
+        self._has_multi_relations = self.graph.is_multigraph() or any(
             isinstance(data.get("relations"), list) and len(data["relations"]) > 1
             for _, _, data in self.graph.edges(data=True)
         )
+
+    def _sync_indices_if_mutated(self, check_edges: bool = False) -> bool:
+        """Rebuilds indices if direct mutations changed node (or optionally edge) counts."""
+        if int(self.graph.number_of_nodes()) != self._indexed_node_count:
+            self._rebuild_indices()
+            return True
+        if check_edges and int(self.graph.number_of_edges()) != self._indexed_edge_count:
+            self._rebuild_indices()
+            return True
+        return False
 
     def _edge_relations(self, data: dict[str, Any]) -> list[str]:
         rels = data.get("relations")
@@ -96,42 +115,142 @@ class NetworkXGraph(BaseGraphStore):
             return [str(r) for r in rels]
         return [str(data.get("relation", "RELATION"))]
 
+    def _populate_turbo_fallback(self, tg: Any, default_col: str) -> bool:
+        """Fallback rebuild for older `TurboGraph` builds without `load_directed`."""
+        num_nodes = self.graph.number_of_nodes()
+        if len(self._lower_node_map) != num_nodes:
+            return False
+
+        seen_names: set[str] = set()
+        for node_id, data in self.graph.nodes(data=True):
+            name = str(node_id)
+            if not name or name != name.strip() or name in seen_names:
+                return False
+            seen_names.add(name)
+            ntype = str(data.get("type", "Default"))
+            color = str(data.get("color", self.palette.get(ntype, default_col)))
+            tg.add_node(name, ntype, color)
+
+        edge_list: list[tuple[Any, Any, str]] = []
+        edge_to_eid: dict[tuple[Any, Any], int] = {}
+        next_out: list[int] = []
+        indeg: list[int] = []
+
+        for u in self.graph.nodes:
+            prev_eid = -1
+            for _, v, data in self.graph.out_edges(u, data=True):
+                rels = self._edge_relations(data)
+                if len(rels) > 1:
+                    self._has_multi_relations = True
+                    return False
+                rel = rels[0]
+                if rel != rel.strip().upper().replace(" ", "_"):
+                    return False
+                eid = len(edge_list)
+                edge_list.append((u, v, rel))
+                edge_to_eid[(u, v)] = eid
+                next_out.append(-1)
+                indeg.append(0)
+                if prev_eid != -1:
+                    next_out[prev_eid] = eid
+                    indeg[eid] += 1
+                prev_eid = eid
+
+        next_in = [-1] * len(edge_list)
+        for v in self.graph.nodes:
+            prev_eid = -1
+            for u, _, _ in self.graph.in_edges(v, data=True):
+                eid = edge_to_eid.get((u, v))
+                if eid is None:
+                    return False
+                if prev_eid != -1:
+                    next_in[prev_eid] = eid
+                    indeg[eid] += 1
+                prev_eid = eid
+
+        queue: deque[int] = deque(eid for eid, d in enumerate(indeg) if d == 0)
+        ordered = 0
+        while queue:
+            eid = queue.popleft()
+            u, v, rel = edge_list[eid]
+            tg.add_edge(str(u), rel, str(v))
+            ordered += 1
+            nxt_out = next_out[eid]
+            if nxt_out != -1:
+                indeg[nxt_out] -= 1
+                if indeg[nxt_out] == 0:
+                    queue.append(nxt_out)
+            nxt_in = next_in[eid]
+            if nxt_in != -1:
+                indeg[nxt_in] -= 1
+                if indeg[nxt_in] == 0:
+                    queue.append(nxt_in)
+
+        return ordered == len(edge_list)
+
     def _ensure_turbo_synced(self, turbo: Any) -> bool:
         """Synchronizes Rust `TurboGraph` with `self.graph`, catching external direct mutations."""
-        if self._has_multi_relations or not hasattr(turbo, "TurboGraph"):
+        if not hasattr(turbo, "TurboGraph"):
+            return False
+        if self.graph.is_multigraph() or not self.graph.is_directed():
+            self._has_multi_relations = True
+            self._invalidate_turbo()
+            return False
+
+        self._sync_indices_if_mutated(check_edges=True)
+        if self._has_multi_relations:
+            self._invalidate_turbo()
             return False
 
         state = (
             id(turbo),
             self._mutation_seq,
-            self.graph.number_of_nodes(),
-            self.graph.number_of_edges(),
+            self._indexed_node_count,
+            self._indexed_edge_count,
+            id(self.graph),
         )
         if self._turbo_graph is not None and self._turbo_synced_state == state:
             return True
 
-        # Detect direct external mutations on `self.graph` (e.g., `store.graph.clear()`)
-        if len(self._lower_node_map) != self.graph.number_of_nodes():
-            self._rebuild_indices()
-            if self._has_multi_relations:
-                self._turbo_graph = None
-                return False
-
         try:
             tg = turbo.TurboGraph()
             default_col = self.palette.get("Default", "#71717a")
-            for node_id, data in self.graph.nodes(data=True):
-                ntype = str(data.get("type", "Default"))
-                color = str(data.get("color", self.palette.get(ntype, default_col)))
-                tg.add_node(str(node_id), ntype, color)
-            for u, v, data in self.graph.edges(data=True):
-                rel = str(data.get("relation", "RELATION"))
-                tg.add_edge(str(u), rel, str(v))
+            if hasattr(tg, "load_directed"):
+                nodes_payload: list[tuple[str, str, str]] = []
+                node_to_idx: dict[Any, int] = {}
+                for idx, (node_id, data) in enumerate(self.graph.nodes(data=True)):
+                    node_to_idx[node_id] = idx
+                    ntype = str(data.get("type", "Default"))
+                    color = str(data.get("color", self.palette.get(ntype, default_col)))
+                    nodes_payload.append((str(node_id), ntype, color))
+
+                out_edges_payload: list[tuple[int, str, int]] = []
+                for u in self.graph.nodes:
+                    u_idx = node_to_idx[u]
+                    for _, v, data in self.graph.out_edges(u, data=True):
+                        rels = self._edge_relations(data)
+                        if len(rels) > 1:
+                            self._has_multi_relations = True
+                            self._invalidate_turbo()
+                            return False
+                        out_edges_payload.append((u_idx, rels[0], node_to_idx[v]))
+
+                in_edges_payload: list[tuple[int, int]] = []
+                for v in self.graph.nodes:
+                    v_idx = node_to_idx[v]
+                    for u, _, _ in self.graph.in_edges(v, data=True):
+                        in_edges_payload.append((node_to_idx[u], v_idx))
+
+                tg.load_directed(nodes_payload, out_edges_payload, in_edges_payload)
+            elif not self._populate_turbo_fallback(tg, default_col):
+                self._invalidate_turbo()
+                return False
+
             self._turbo_graph = tg
             self._turbo_synced_state = state
             return True
         except (UnicodeEncodeError, ValueError):
-            self._turbo_graph = None
+            self._invalidate_turbo()
             return False
 
     def add_node_entity(
@@ -148,6 +267,17 @@ class NetworkXGraph(BaseGraphStore):
             return
 
         with self._lock:
+            self._sync_indices_if_mutated(check_edges=False)
+            prev_nodes = self._indexed_node_count
+            prev_edges = self._indexed_edge_count
+            can_inc = (
+                self._turbo_graph is not None
+                and not self._has_multi_relations
+                and not self.graph.is_multigraph()
+                and self._turbo_synced_state[1:]
+                == (self._mutation_seq, prev_nodes, prev_edges, id(self.graph))
+            )
+
             existing_data = (
                 self.graph.nodes[clean_name] if clean_name in self.graph else None
             )
@@ -185,7 +315,30 @@ class NetworkXGraph(BaseGraphStore):
             else:
                 self.graph.add_node(clean_name, **node_data)
             self._lower_node_map.setdefault(clean_name.lower(), clean_name)
+            self._indexed_node_count = int(self.graph.number_of_nodes())
             self._mutation_seq += 1
+
+            if can_inc and self._turbo_graph is not None:
+                # Older TurboGraph wheels overwrite lower_to_id on case collisions; rebuild instead
+                if (
+                    not hasattr(self._turbo_graph, "load_directed")
+                    and self._lower_node_map.get(clean_name.lower()) != clean_name
+                ):
+                    self._invalidate_turbo()
+                else:
+                    try:
+                        self._turbo_graph.add_node(clean_name, resolved_type, assigned_color)
+                        self._turbo_synced_state = (
+                            self._turbo_synced_state[0],
+                            self._mutation_seq,
+                            self._indexed_node_count,
+                            self._indexed_edge_count,
+                            id(self.graph),
+                        )
+                    except (UnicodeEncodeError, ValueError):
+                        self._invalidate_turbo()
+            elif self._turbo_graph is not None:
+                self._invalidate_turbo()
 
             if auto_save:
                 self.save()
@@ -212,6 +365,20 @@ class NetworkXGraph(BaseGraphStore):
             self.add_node_entity(s, entity_type=source_type, auto_save=False)
             self.add_node_entity(t, entity_type=target_type, auto_save=False)
 
+            prev_edges = self._indexed_edge_count
+            can_inc = (
+                self._turbo_graph is not None
+                and not self._has_multi_relations
+                and not self.graph.is_multigraph()
+                and self._turbo_synced_state[1:]
+                == (
+                    self._mutation_seq,
+                    self._indexed_node_count,
+                    prev_edges,
+                    id(self.graph),
+                )
+            )
+
             if self.graph.has_edge(s, t):
                 existing = self.graph[s][t]
                 rels = self._edge_relations(existing)
@@ -228,8 +395,27 @@ class NetworkXGraph(BaseGraphStore):
                 if metadata:
                     edge_data.update(metadata)
                 self.graph.add_edge(s, t, **edge_data)
+                self._indexed_edge_count += 1
 
             self._mutation_seq += 1
+
+            if self._has_multi_relations:
+                self._invalidate_turbo()
+            elif can_inc and self._turbo_graph is not None:
+                try:
+                    self._turbo_graph.add_edge(s, r, t)
+                    self._turbo_synced_state = (
+                        self._turbo_synced_state[0],
+                        self._mutation_seq,
+                        self._indexed_node_count,
+                        self._indexed_edge_count,
+                        id(self.graph),
+                    )
+                except (UnicodeEncodeError, ValueError):
+                    self._invalidate_turbo()
+            elif self._turbo_graph is not None:
+                self._invalidate_turbo()
+
             if auto_save:
                 self.save()
 
@@ -265,8 +451,7 @@ class NetworkXGraph(BaseGraphStore):
                 except (UnicodeEncodeError, ValueError):
                     pass
 
-            if len(self._lower_node_map) != self.graph.number_of_nodes():
-                self._rebuild_indices()
+            self._sync_indices_if_mutated()
 
             candidates: list[str] = []
             seen: set[str] = set()
@@ -290,8 +475,7 @@ class NetworkXGraph(BaseGraphStore):
             return None
         if clean in self.graph:
             return clean
-        if len(self._lower_node_map) != self.graph.number_of_nodes():
-            self._rebuild_indices()
+        self._sync_indices_if_mutated()
         found = self._lower_node_map.get(clean.lower())
         if found and found in self.graph:
             return str(found)
@@ -438,13 +622,11 @@ class NetworkXGraph(BaseGraphStore):
         with self._lock:
             self.graph.clear()
             self._lower_node_map.clear()
+            self._indexed_node_count = 0
+            self._indexed_edge_count = 0
             self._has_multi_relations = False
             self._mutation_seq += 1
-            if self._turbo_graph is not None:
-                try:
-                    self._turbo_graph.clear()
-                except Exception:
-                    self._turbo_graph = None
+            self._invalidate_turbo()
             self.save()
 
     def load(self) -> None:
@@ -463,14 +645,16 @@ class NetworkXGraph(BaseGraphStore):
                 self.graph = self._nx.node_link_graph(data, **kw)
                 self._rebuild_indices()
                 self._mutation_seq += 1
-                self._turbo_graph = None
+                self._invalidate_turbo()
             except Exception as exc:
                 logger.warning("Failed to load graph from '%s': %s", self.filepath, exc)
                 self.graph = self._nx.DiGraph()
                 self._lower_node_map.clear()
+                self._indexed_node_count = 0
+                self._indexed_edge_count = 0
                 self._has_multi_relations = False
                 self._mutation_seq += 1
-                self._turbo_graph = None
+                self._invalidate_turbo()
 
     def save(self) -> None:
         """Atomically persists graph state to JSON file via temp-file + os.replace."""

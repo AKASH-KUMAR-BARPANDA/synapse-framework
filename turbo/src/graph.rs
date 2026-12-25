@@ -115,8 +115,81 @@ impl TurboGraph {
             self.name_to_id.insert(clean.to_string(), new_id);
             new_id
         };
-        self.lower_to_id.insert(clean.to_lowercase(), id);
+        self.lower_to_id.entry(clean.to_lowercase()).or_insert(id);
         Some(id)
+    }
+
+    pub fn load_directed_core(
+        &mut self,
+        nodes: Vec<(String, String, String)>,
+        out_edges: Vec<(usize, String, usize)>,
+        in_edges: Vec<(usize, usize)>,
+    ) -> Result<(), String> {
+        self.clear_core();
+        let n = nodes.len();
+        self.node_names.reserve(n);
+        self.node_types.reserve(n);
+        self.node_colors.reserve(n);
+        self.out_edges.resize_with(n, Vec::new);
+        self.in_edges.resize_with(n, Vec::new);
+
+        for (id, (name, ntype, color)) in nodes.into_iter().enumerate() {
+            self.lower_to_id.entry(name.to_lowercase()).or_insert(id);
+            self.name_to_id.insert(name.clone(), id);
+            self.node_names.push(name);
+            self.node_types.push(ntype);
+            self.node_colors.push(color);
+        }
+
+        self.edges.reserve(out_edges.len());
+        for (u, rel, v) in out_edges {
+            if u >= n || v >= n {
+                self.clear_core();
+                return Err(format!("out_edge node index out of bounds: ({u}, {v}) for {n} nodes"));
+            }
+            if let Some(&eid) = self.edge_map.get(&(u, v)) {
+                self.edges[eid].relation = rel;
+            } else {
+                let eid = self.edges.len();
+                self.edges.push(EdgeRec {
+                    source: u,
+                    target: v,
+                    relation: rel,
+                });
+                self.edge_map.insert((u, v), eid);
+                self.out_edges[u].push(eid);
+            }
+        }
+
+        let mut seen_in = vec![false; self.edges.len()];
+        let mut in_count = 0usize;
+        for (u, v) in in_edges {
+            if u >= n || v >= n {
+                self.clear_core();
+                return Err(format!("in_edge node index out of bounds: ({u}, {v}) for {n} nodes"));
+            }
+            let Some(&eid) = self.edge_map.get(&(u, v)) else {
+                self.clear_core();
+                return Err(format!("in_edge ({u}, {v}) missing from out_edges"));
+            };
+            if seen_in[eid] {
+                self.clear_core();
+                return Err(format!("duplicate in_edge ({u}, {v})"));
+            }
+            seen_in[eid] = true;
+            in_count += 1;
+            self.in_edges[v].push(eid);
+        }
+
+        if in_count != self.edges.len() {
+            self.clear_core();
+            return Err(format!(
+                "in_edges count ({in_count}) does not match out_edges count ({})",
+                self.edges.len()
+            ));
+        }
+
+        Ok(())
     }
 
     pub fn add_edge_core(
@@ -285,12 +358,15 @@ impl TurboGraph {
         }
 
         let mut links = Vec::with_capacity(self.edges.len());
-        for e in &self.edges {
-            links.push((
-                self.node_names[e.source].clone(),
-                self.node_names[e.target].clone(),
-                e.relation.clone(),
-            ));
+        for u in 0..self.node_names.len() {
+            for &eid in &self.out_edges[u] {
+                let e = &self.edges[eid];
+                links.push((
+                    self.node_names[e.source].clone(),
+                    self.node_names[e.target].clone(),
+                    e.relation.clone(),
+                ));
+            }
         }
         (nodes, links)
     }
@@ -326,6 +402,17 @@ impl TurboGraph {
         for (s, r, t) in edges {
             self.add_edge_core(&s, &r, &t, "Default", "Default", None, None);
         }
+    }
+
+    fn load_directed(
+        &mut self,
+        py: Python<'_>,
+        nodes: Vec<(String, String, String)>,
+        out_edges: Vec<(usize, String, usize)>,
+        in_edges: Vec<(usize, usize)>,
+    ) -> PyResult<()> {
+        py.allow_threads(|| self.load_directed_core(nodes, out_edges, in_edges))
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     fn clear(&mut self) {
@@ -450,5 +537,94 @@ mod tests {
         assert_eq!(a_node.1, "Person");
         assert_eq!(a_node.2, "#818cf8");
         assert_eq!(a_node.3, 3);
+    }
+
+    #[test]
+    fn test_hub_z_a_in_edges_order_incremental_and_load_directed() {
+        let mut inc = TurboGraph::new_core();
+        inc.add_edge_core("Hub", "OUT", "A", "Default", "Default", None, None);
+        inc.add_edge_core("Z", "IN", "Hub", "Default", "Default", None, None);
+        inc.add_edge_core("A", "IN", "Hub", "Default", "Default", None, None);
+
+        assert_eq!(
+            inc.find_relation_for_core("Hub"),
+            vec![
+                "Hub -> OUT -> A",
+                "Z -> IN -> Hub",
+                "A -> IN -> Hub",
+            ]
+        );
+        assert_eq!(
+            inc.find_neighborhood_core("Hub", 1, 2),
+            vec!["Hub -> OUT -> A", "Z -> IN -> Hub"]
+        );
+        // 3D links follow node-insertion order for source, then out_edges order
+        let (_, inc_links) = inc.get_3d_payload_data_core();
+        assert_eq!(
+            inc_links,
+            vec![
+                ("Hub".to_string(), "A".to_string(), "OUT".to_string()),
+                ("A".to_string(), "Hub".to_string(), "IN".to_string()),
+                ("Z".to_string(), "Hub".to_string(), "IN".to_string()),
+            ]
+        );
+
+        let mut loaded = TurboGraph::new_core();
+        loaded
+            .load_directed_core(
+                vec![
+                    ("Hub".into(), "Default".into(), "#71717a".into()),
+                    ("A".into(), "Default".into(), "#71717a".into()),
+                    ("Z".into(), "Default".into(), "#71717a".into()),
+                ],
+                vec![
+                    (0, "OUT".into(), 1),
+                    (1, "IN".into(), 0),
+                    (2, "IN".into(), 0),
+                ],
+                vec![(2, 0), (1, 0), (0, 1)],
+            )
+            .expect("valid directed graph");
+
+        assert_eq!(
+            loaded.find_relation_for_core("Hub"),
+            vec![
+                "Hub -> OUT -> A",
+                "Z -> IN -> Hub",
+                "A -> IN -> Hub",
+            ]
+        );
+        assert_eq!(
+            loaded.find_neighborhood_core("Hub", 1, 2),
+            vec!["Hub -> OUT -> A", "Z -> IN -> Hub"]
+        );
+    }
+
+    #[test]
+    fn test_case_collision_first_inserted_wins_and_raw_relations() {
+        let mut g = TurboGraph::new_core();
+        g.add_node_core("Alice", "Person", None);
+        g.add_node_core("ALICE", "Person", None);
+        assert_eq!(g.resolve_node_id("alice").map(|id| g.node_names[id].as_str()), Some("Alice"));
+        assert_eq!(g.resolve_node_id("ALICE").map(|id| g.node_names[id].as_str()), Some("ALICE"));
+
+        let mut loaded = TurboGraph::new_core();
+        loaded
+            .load_directed_core(
+                vec![
+                    ("Alice".into(), "Person".into(), "#818cf8".into()),
+                    ("ALICE".into(), "Person".into(), "#818cf8".into()),
+                ],
+                vec![(0, "works with".into(), 1)],
+                vec![(0, 1)],
+            )
+            .expect("valid load");
+        assert_eq!(loaded.find_relation_for_core("alice"), vec!["Alice -> works with -> ALICE"]);
+        assert!(loaded.load_directed_core(vec![], vec![(0, "X".into(), 0)], vec![]).is_err());
+        assert!(loaded.load_directed_core(
+            vec![("A".into(), "Default".into(), "#000".into())],
+            vec![(0, "SELF".into(), 0)],
+            vec![],
+        ).is_err());
     }
 }
