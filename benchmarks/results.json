@@ -1,0 +1,1705 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-26T13:24:10Z",
+    "cpu_model": "Apple M1",
+    "cpu_count": 8,
+    "ram_gb": 8.0,
+    "os": "macOS 27.3 (arm64)",
+    "arch": "arm64",
+    "python_version": "3.13.15",
+    "synapse_version": "0.2.7",
+    "synapse_turbo_version": "0.1.0",
+    "turbo_abi_version": 1,
+    "turbo_features": [
+      "vector",
+      "chunker",
+      "bm25",
+      "rrf",
+      "graph"
+    ],
+    "python_mode_backend": "python",
+    "turbo_mode_backend": "rust",
+    "footprint": {
+      "bloated_legacy": {
+        "label": "Pre-v0.2.7 Base",
+        "packages": 138,
+        "disk_mb": 562.4,
+        "direct_deps": 18,
+        "base_cves": 111
+      },
+      "lean_v027": {
+        "label": "v0.2.7 Lean Core",
+        "packages": 36,
+        "disk_mb": 41.0,
+        "direct_deps": 8,
+        "base_cves": 0
+      },
+      "turbo_wheel_kb": 815
+    }
+  },
+  "parity_all_passed": true,
+  "parity_checks": [
+    {
+      "domain": "Domain 1 Vector (1000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 1 Vector (5000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 1 Vector (10000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 1 Vector (25000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 2 Hybrid RAG (500)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 2 Hybrid RAG (2000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 2 Hybrid RAG (5000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 2 Hybrid RAG (10000)",
+      "passed": true,
+      "max_score_diff": 0.0
+    },
+    {
+      "domain": "Domain 3 Chunking (100 docs)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 3 Chunking (500 docs)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 3 Chunking (1000 docs)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 3 Single 1MB Doc",
+      "passed": true
+    },
+    {
+      "domain": "Domain 4 Graph (1000 nodes)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 4 Graph (5000 nodes)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 4 Graph (10000 nodes)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 5 E2E (sre_triage)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 5 E2E (legal_clause_audit)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 5 E2E (ecommerce_catalog_search)",
+      "passed": true
+    },
+    {
+      "domain": "Domain 5 E2E (clinical_paper_qa)",
+      "passed": true
+    }
+  ],
+  "domain_1_fintech_vector": {
+    "1000": {
+      "n_vectors": 1000,
+      "dim": 384,
+      "k": 10,
+      "similarity_search": {
+        "python": {
+          "p50_ms": 12.3608,
+          "p95_ms": 12.6617,
+          "mean_ms": 12.4013,
+          "min_ms": 12.1442,
+          "max_ms": 12.682,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 80.9,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 0.1547,
+          "p95_ms": 0.1602,
+          "mean_ms": 0.1566,
+          "min_ms": 0.1541,
+          "max_ms": 0.1845,
+          "iters": 25,
+          "warmup": 2,
+          "throughput": 6463.79,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 79.9
+      },
+      "add_documents": {
+        "python": {
+          "p50_ms": 19.2163,
+          "p95_ms": 20.1234,
+          "mean_ms": 19.3938,
+          "min_ms": 19.0235,
+          "max_ms": 20.3497,
+          "iters": 5,
+          "warmup": 1,
+          "throughput": 52039.06,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 18.7747,
+          "p95_ms": 19.784,
+          "mean_ms": 19.0223,
+          "min_ms": 18.698,
+          "max_ms": 20.0042,
+          "iters": 5,
+          "warmup": 1,
+          "throughput": 53263.15,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 1.02
+      },
+      "upsert_batch_1000": {
+        "python": {
+          "p50_ms": 18.5776,
+          "p95_ms": 18.7606,
+          "mean_ms": 18.6112,
+          "min_ms": 18.4983,
+          "max_ms": 18.7763,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 53828.25,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 22.0867,
+          "p95_ms": 22.2004,
+          "mean_ms": 22.0962,
+          "min_ms": 22.0197,
+          "max_ms": 22.2262,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 45276.06,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 0.84
+      },
+      "parity_passed": true,
+      "max_score_diff": 0.0
+    },
+    "5000": {
+      "n_vectors": 5000,
+      "dim": 384,
+      "k": 10,
+      "similarity_search": {
+        "python": {
+          "p50_ms": 61.8232,
+          "p95_ms": 62.4101,
+          "mean_ms": 61.863,
+          "min_ms": 61.444,
+          "max_ms": 62.8805,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 16.18,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 0.3393,
+          "p95_ms": 0.4234,
+          "mean_ms": 0.3521,
+          "min_ms": 0.3011,
+          "max_ms": 0.4323,
+          "iters": 25,
+          "warmup": 2,
+          "throughput": 2947.68,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 182.21
+      },
+      "add_documents": {
+        "python": {
+          "p50_ms": 102.5012,
+          "p95_ms": 105.449,
+          "mean_ms": 103.1859,
+          "min_ms": 102.0149,
+          "max_ms": 106.1082,
+          "iters": 5,
+          "warmup": 1,
+          "throughput": 48779.93,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 103.0938,
+          "p95_ms": 104.0796,
+          "mean_ms": 102.9959,
+          "min_ms": 102.1812,
+          "max_ms": 104.2993,
+          "iters": 5,
+          "warmup": 1,
+          "throughput": 48499.55,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 0.99
+      },
+      "upsert_batch_1000": {
+        "python": {
+          "p50_ms": 18.4529,
+          "p95_ms": 18.6011,
+          "mean_ms": 18.4552,
+          "min_ms": 18.2795,
+          "max_ms": 18.6348,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 54192.16,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 22.1351,
+          "p95_ms": 22.208,
+          "mean_ms": 22.1353,
+          "min_ms": 22.0409,
+          "max_ms": 22.2145,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 45177.15,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 0.83
+      },
+      "parity_passed": true,
+      "max_score_diff": 0.0
+    },
+    "10000": {
+      "n_vectors": 10000,
+      "dim": 384,
+      "k": 10,
+      "similarity_search": {
+        "python": {
+          "p50_ms": 124.4043,
+          "p95_ms": 124.9073,
+          "mean_ms": 124.4573,
+          "min_ms": 124.0447,
+          "max_ms": 125.0764,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 8.04,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 0.6482,
+          "p95_ms": 0.7722,
+          "mean_ms": 0.6576,
+          "min_ms": 0.5894,
+          "max_ms": 0.7927,
+          "iters": 25,
+          "warmup": 2,
+          "throughput": 1542.81,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 191.92
+      },
+      "add_documents": {
+        "python": {
+          "p50_ms": 210.7551,
+          "p95_ms": 234.8167,
+          "mean_ms": 219.4946,
+          "min_ms": 210.2384,
+          "max_ms": 237.4902,
+          "iters": 3,
+          "warmup": 1,
+          "throughput": 47448.43,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 215.3695,
+          "p95_ms": 217.7949,
+          "mean_ms": 215.3869,
+          "min_ms": 212.727,
+          "max_ms": 218.0643,
+          "iters": 3,
+          "warmup": 1,
+          "throughput": 46431.82,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 0.98
+      },
+      "upsert_batch_1000": {
+        "python": {
+          "p50_ms": 18.6448,
+          "p95_ms": 18.8467,
+          "mean_ms": 18.6829,
+          "min_ms": 18.617,
+          "max_ms": 18.9083,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 53634.22,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 22.3937,
+          "p95_ms": 22.497,
+          "mean_ms": 22.3932,
+          "min_ms": 22.2737,
+          "max_ms": 22.5099,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 44655.4,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 0.83
+      },
+      "parity_passed": true,
+      "max_score_diff": 0.0
+    },
+    "25000": {
+      "n_vectors": 25000,
+      "dim": 384,
+      "k": 10,
+      "similarity_search": {
+        "python": {
+          "p50_ms": 309.7189,
+          "p95_ms": 313.5063,
+          "mean_ms": 310.4901,
+          "min_ms": 309.0899,
+          "max_ms": 314.6227,
+          "iters": 7,
+          "warmup": 2,
+          "throughput": 3.23,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 1.5892,
+          "p95_ms": 2.0906,
+          "mean_ms": 1.7273,
+          "min_ms": 1.5207,
+          "max_ms": 3.4028,
+          "iters": 25,
+          "warmup": 2,
+          "throughput": 629.24,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 194.89
+      },
+      "add_documents": {
+        "python": {
+          "p50_ms": 558.782,
+          "p95_ms": 563.7319,
+          "mean_ms": 554.7913,
+          "min_ms": 541.3099,
+          "max_ms": 564.2819,
+          "iters": 3,
+          "warmup": 1,
+          "throughput": 44740.17,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 558.6762,
+          "p95_ms": 572.3786,
+          "mean_ms": 558.1201,
+          "min_ms": 541.7831,
+          "max_ms": 573.901,
+          "iters": 3,
+          "warmup": 1,
+          "throughput": 44748.64,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 1.0
+      },
+      "upsert_batch_1000": {
+        "python": {
+          "p50_ms": 18.8465,
+          "p95_ms": 18.9189,
+          "mean_ms": 18.8385,
+          "min_ms": 18.7465,
+          "max_ms": 18.9255,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 53060.25,
+          "throughput_unit": "vecs/s"
+        },
+        "turbo": {
+          "p50_ms": 22.7101,
+          "p95_ms": 23.1941,
+          "mean_ms": 22.7679,
+          "min_ms": 22.5042,
+          "max_ms": 23.318,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 44033.22,
+          "throughput_unit": "vecs/s"
+        },
+        "speedup_x": 0.83
+      },
+      "parity_passed": true,
+      "max_score_diff": 0.0
+    }
+  },
+  "domain_2_sre_hybrid_rag": {
+    "500": {
+      "n_chunks": 500,
+      "k": 10,
+      "bm25_stateless": {
+        "python": {
+          "p50_ms": 4.6497,
+          "p95_ms": 4.7391,
+          "mean_ms": 4.6581,
+          "min_ms": 4.5795,
+          "max_ms": 4.7573,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 107533.14,
+          "throughput_unit": "chunks/s"
+        },
+        "turbo": {
+          "p50_ms": 0.2345,
+          "p95_ms": 0.2964,
+          "mean_ms": 0.2458,
+          "min_ms": 0.2022,
+          "max_ms": 0.3234,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 2131823.27,
+          "throughput_unit": "chunks/s"
+        },
+        "speedup_x": 19.83
+      },
+      "rrf_stateless": {
+        "python": {
+          "p50_ms": 5.0347,
+          "p95_ms": 5.125,
+          "mean_ms": 5.0278,
+          "min_ms": 4.9457,
+          "max_ms": 5.1662,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 198.62,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 0.3498,
+          "p95_ms": 0.4006,
+          "mean_ms": 0.3565,
+          "min_ms": 0.3322,
+          "max_ms": 0.4239,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 2858.84,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 14.39
+      },
+      "retrieve_context_cached": {
+        "python": {
+          "p50_ms": 7.891,
+          "p95_ms": 8.0291,
+          "mean_ms": 7.8902,
+          "min_ms": 7.7732,
+          "max_ms": 8.1004,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 126.73,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 0.7491,
+          "p95_ms": 0.8615,
+          "mean_ms": 0.7692,
+          "min_ms": 0.7285,
+          "max_ms": 0.9632,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 1334.89,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 10.53
+      },
+      "parity_passed": true,
+      "max_bm25_diff": 0.0
+    },
+    "2000": {
+      "n_chunks": 2000,
+      "k": 10,
+      "bm25_stateless": {
+        "python": {
+          "p50_ms": 18.894,
+          "p95_ms": 19.1415,
+          "mean_ms": 18.932,
+          "min_ms": 18.7021,
+          "max_ms": 19.1805,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 105853.48,
+          "throughput_unit": "chunks/s"
+        },
+        "turbo": {
+          "p50_ms": 0.6001,
+          "p95_ms": 0.6509,
+          "mean_ms": 0.6075,
+          "min_ms": 0.5679,
+          "max_ms": 0.6957,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 3332639.03,
+          "throughput_unit": "chunks/s"
+        },
+        "speedup_x": 31.48
+      },
+      "rrf_stateless": {
+        "python": {
+          "p50_ms": 20.2818,
+          "p95_ms": 20.5127,
+          "mean_ms": 20.2526,
+          "min_ms": 20.0182,
+          "max_ms": 20.6248,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 49.31,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 1.0108,
+          "p95_ms": 1.0529,
+          "mean_ms": 1.0133,
+          "min_ms": 0.9799,
+          "max_ms": 1.1132,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 989.32,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 20.07
+      },
+      "retrieve_context_cached": {
+        "python": {
+          "p50_ms": 31.7633,
+          "p95_ms": 31.9157,
+          "mean_ms": 31.7303,
+          "min_ms": 31.4996,
+          "max_ms": 31.9332,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 31.48,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 3.0814,
+          "p95_ms": 3.6295,
+          "mean_ms": 3.1588,
+          "min_ms": 2.9641,
+          "max_ms": 3.6678,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 324.53,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 10.31
+      },
+      "parity_passed": true,
+      "max_bm25_diff": 0.0
+    },
+    "5000": {
+      "n_chunks": 5000,
+      "k": 10,
+      "bm25_stateless": {
+        "python": {
+          "p50_ms": 48.3555,
+          "p95_ms": 48.4972,
+          "mean_ms": 48.3249,
+          "min_ms": 48.0449,
+          "max_ms": 48.5398,
+          "iters": 7,
+          "warmup": 1,
+          "throughput": 103400.76,
+          "throughput_unit": "chunks/s"
+        },
+        "turbo": {
+          "p50_ms": 1.2372,
+          "p95_ms": 1.3901,
+          "mean_ms": 1.2649,
+          "min_ms": 1.1904,
+          "max_ms": 1.4462,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 4041491.61,
+          "throughput_unit": "chunks/s"
+        },
+        "speedup_x": 39.08
+      },
+      "rrf_stateless": {
+        "python": {
+          "p50_ms": 52.3468,
+          "p95_ms": 55.044,
+          "mean_ms": 53.027,
+          "min_ms": 52.0392,
+          "max_ms": 55.7729,
+          "iters": 7,
+          "warmup": 1,
+          "throughput": 19.1,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 2.4016,
+          "p95_ms": 2.6742,
+          "mean_ms": 2.4451,
+          "min_ms": 2.3405,
+          "max_ms": 2.758,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 416.39,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 21.8
+      },
+      "retrieve_context_cached": {
+        "python": {
+          "p50_ms": 80.6638,
+          "p95_ms": 81.9677,
+          "mean_ms": 80.8015,
+          "min_ms": 79.6669,
+          "max_ms": 81.981,
+          "iters": 7,
+          "warmup": 2,
+          "throughput": 12.4,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 8.4009,
+          "p95_ms": 8.5833,
+          "mean_ms": 8.4261,
+          "min_ms": 8.302,
+          "max_ms": 8.6142,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 119.03,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 9.6
+      },
+      "parity_passed": true,
+      "max_bm25_diff": 0.0
+    },
+    "10000": {
+      "n_chunks": 10000,
+      "k": 10,
+      "bm25_stateless": {
+        "python": {
+          "p50_ms": 98.1912,
+          "p95_ms": 117.2663,
+          "mean_ms": 101.6474,
+          "min_ms": 96.4037,
+          "max_ms": 125.2437,
+          "iters": 7,
+          "warmup": 1,
+          "throughput": 101842.16,
+          "throughput_unit": "chunks/s"
+        },
+        "turbo": {
+          "p50_ms": 2.4826,
+          "p95_ms": 2.8238,
+          "mean_ms": 2.5472,
+          "min_ms": 2.4234,
+          "max_ms": 3.0285,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 4027994.54,
+          "throughput_unit": "chunks/s"
+        },
+        "speedup_x": 39.55
+      },
+      "rrf_stateless": {
+        "python": {
+          "p50_ms": 106.9355,
+          "p95_ms": 148.834,
+          "mean_ms": 114.6476,
+          "min_ms": 104.4676,
+          "max_ms": 166.5494,
+          "iters": 7,
+          "warmup": 1,
+          "throughput": 9.35,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 4.9189,
+          "p95_ms": 5.4354,
+          "mean_ms": 5.0383,
+          "min_ms": 4.8461,
+          "max_ms": 5.5651,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 203.3,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 21.74
+      },
+      "retrieve_context_cached": {
+        "python": {
+          "p50_ms": 160.074,
+          "p95_ms": 161.2259,
+          "mean_ms": 160.301,
+          "min_ms": 158.8162,
+          "max_ms": 161.23,
+          "iters": 7,
+          "warmup": 2,
+          "throughput": 6.25,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 17.2393,
+          "p95_ms": 17.6337,
+          "mean_ms": 17.2787,
+          "min_ms": 16.8414,
+          "max_ms": 17.697,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 58.01,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 9.29
+      },
+      "parity_passed": true,
+      "max_bm25_diff": 0.0
+    }
+  },
+  "domain_3_clinical_code_chunking": {
+    "batches": {
+      "100": {
+        "n_docs": 100,
+        "total_chunks": 700,
+        "chunk_text_loop": {
+          "python": {
+            "p50_ms": 3.6309,
+            "p95_ms": 3.8722,
+            "mean_ms": 3.6942,
+            "min_ms": 3.6159,
+            "max_ms": 3.9198,
+            "iters": 10,
+            "warmup": 1,
+            "throughput": 27541.1,
+            "throughput_unit": "docs/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 1.9868,
+            "p95_ms": 2.1587,
+            "mean_ms": 2.0259,
+            "min_ms": 1.9823,
+            "max_ms": 2.1593,
+            "iters": 10,
+            "warmup": 1,
+            "throughput": 50332.41,
+            "throughput_unit": "docs/s"
+          },
+          "speedup_x": 1.83
+        },
+        "parity_passed": true,
+        "chunk_batch": {
+          "python_baseline": {
+            "p50_ms": 3.6309,
+            "p95_ms": 3.8722,
+            "mean_ms": 3.6942,
+            "min_ms": 3.6159,
+            "max_ms": 3.9198,
+            "iters": 10,
+            "warmup": 1,
+            "throughput": 27541.1,
+            "throughput_unit": "docs/s"
+          },
+          "turbo_batch": {
+            "p50_ms": 0.4709,
+            "p95_ms": 0.6092,
+            "mean_ms": 0.4983,
+            "min_ms": 0.4314,
+            "max_ms": 0.6837,
+            "iters": 15,
+            "warmup": 1,
+            "throughput": 212370.58,
+            "throughput_unit": "docs/s"
+          },
+          "speedup_x": 7.71
+        }
+      },
+      "500": {
+        "n_docs": 500,
+        "total_chunks": 3500,
+        "chunk_text_loop": {
+          "python": {
+            "p50_ms": 18.716,
+            "p95_ms": 19.1144,
+            "mean_ms": 18.7092,
+            "min_ms": 18.0946,
+            "max_ms": 19.1297,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 26715.17,
+            "throughput_unit": "docs/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 10.6103,
+            "p95_ms": 10.8724,
+            "mean_ms": 10.5335,
+            "min_ms": 10.0645,
+            "max_ms": 10.8776,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 47123.87,
+            "throughput_unit": "docs/s"
+          },
+          "speedup_x": 1.76
+        },
+        "parity_passed": true,
+        "chunk_batch": {
+          "python_baseline": {
+            "p50_ms": 18.716,
+            "p95_ms": 19.1144,
+            "mean_ms": 18.7092,
+            "min_ms": 18.0946,
+            "max_ms": 19.1297,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 26715.17,
+            "throughput_unit": "docs/s"
+          },
+          "turbo_batch": {
+            "p50_ms": 2.0134,
+            "p95_ms": 2.4918,
+            "mean_ms": 2.0329,
+            "min_ms": 1.7878,
+            "max_ms": 2.546,
+            "iters": 15,
+            "warmup": 1,
+            "throughput": 248334.05,
+            "throughput_unit": "docs/s"
+          },
+          "speedup_x": 9.3
+        }
+      },
+      "1000": {
+        "n_docs": 1000,
+        "total_chunks": 7000,
+        "chunk_text_loop": {
+          "python": {
+            "p50_ms": 37.6175,
+            "p95_ms": 38.2468,
+            "mean_ms": 37.7659,
+            "min_ms": 37.5107,
+            "max_ms": 38.352,
+            "iters": 5,
+            "warmup": 1,
+            "throughput": 26583.4,
+            "throughput_unit": "docs/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 21.0769,
+            "p95_ms": 21.3984,
+            "mean_ms": 21.118,
+            "min_ms": 20.9007,
+            "max_ms": 21.4382,
+            "iters": 5,
+            "warmup": 1,
+            "throughput": 47445.27,
+            "throughput_unit": "docs/s"
+          },
+          "speedup_x": 1.78
+        },
+        "parity_passed": true,
+        "chunk_batch": {
+          "python_baseline": {
+            "p50_ms": 37.6175,
+            "p95_ms": 38.2468,
+            "mean_ms": 37.7659,
+            "min_ms": 37.5107,
+            "max_ms": 38.352,
+            "iters": 5,
+            "warmup": 1,
+            "throughput": 26583.4,
+            "throughput_unit": "docs/s"
+          },
+          "turbo_batch": {
+            "p50_ms": 4.2143,
+            "p95_ms": 4.4936,
+            "mean_ms": 4.2148,
+            "min_ms": 3.9382,
+            "max_ms": 4.7089,
+            "iters": 15,
+            "warmup": 1,
+            "throughput": 237287.78,
+            "throughput_unit": "docs/s"
+          },
+          "speedup_x": 8.93
+        }
+      }
+    },
+    "single_1mb": {
+      "bytes": 1062099,
+      "chars": 1017379,
+      "chunks": 5160,
+      "chunk_text": {
+        "python": {
+          "p50_ms": 27.6828,
+          "p95_ms": 28.1551,
+          "mean_ms": 27.6956,
+          "min_ms": 26.9147,
+          "max_ms": 28.1558,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 36.59,
+          "throughput_unit": "MB/s"
+        },
+        "turbo_wrapper": {
+          "p50_ms": 15.794,
+          "p95_ms": 16.0444,
+          "mean_ms": 15.7725,
+          "min_ms": 15.3263,
+          "max_ms": 16.1783,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 64.13,
+          "throughput_unit": "MB/s"
+        },
+        "speedup_x": 1.75
+      },
+      "parity_passed": true,
+      "chunk_text_records": {
+        "python_baseline": {
+          "p50_ms": 27.6828,
+          "p95_ms": 28.1551,
+          "mean_ms": 27.6956,
+          "min_ms": 26.9147,
+          "max_ms": 28.1558,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 36.59,
+          "throughput_unit": "MB/s"
+        },
+        "turbo_direct": {
+          "p50_ms": 7.332,
+          "p95_ms": 7.9114,
+          "mean_ms": 7.4468,
+          "min_ms": 7.1438,
+          "max_ms": 8.0291,
+          "iters": 15,
+          "warmup": 1,
+          "throughput": 138.15,
+          "throughput_unit": "MB/s"
+        },
+        "speedup_x": 3.78
+      }
+    }
+  },
+  "domain_4_microservice_graph": {
+    "1000": {
+      "n_nodes": 1000,
+      "n_edges": 4000,
+      "operations": {
+        "find_relation_for": {
+          "python": {
+            "p50_ms": 0.0059,
+            "p95_ms": 0.0089,
+            "mean_ms": 0.0079,
+            "min_ms": 0.0057,
+            "max_ms": 0.0438,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 169004.21,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 0.1018,
+            "p95_ms": 0.1165,
+            "mean_ms": 0.105,
+            "min_ms": 0.0998,
+            "max_ms": 0.159,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 9819.95,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.0014,
+            "p95_ms": 0.0033,
+            "mean_ms": 0.002,
+            "min_ms": 0.0013,
+            "max_ms": 0.0126,
+            "iters": 30,
+            "warmup": 2,
+            "throughput": 706220.34,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 0.06,
+          "direct_speedup_x": 4.21
+        },
+        "find_neighborhood_3h_50": {
+          "python": {
+            "p50_ms": 0.0476,
+            "p95_ms": 0.0561,
+            "mean_ms": 0.0511,
+            "min_ms": 0.0465,
+            "max_ms": 0.1035,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 21006.42,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 0.1117,
+            "p95_ms": 0.119,
+            "mean_ms": 0.1149,
+            "min_ms": 0.1096,
+            "max_ms": 0.1744,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 8953.55,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.0124,
+            "p95_ms": 0.0186,
+            "mean_ms": 0.0139,
+            "min_ms": 0.0116,
+            "max_ms": 0.0397,
+            "iters": 30,
+            "warmup": 2,
+            "throughput": 80808.04,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 0.43,
+          "direct_speedup_x": 3.84
+        },
+        "find_neighborhood_4h_2000": {
+          "python": {
+            "p50_ms": 1.8424,
+            "p95_ms": 1.9381,
+            "mean_ms": 1.8351,
+            "min_ms": 1.748,
+            "max_ms": 1.9676,
+            "iters": 12,
+            "warmup": 2,
+            "throughput": 542.77,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 0.4937,
+            "p95_ms": 0.5773,
+            "mean_ms": 0.5092,
+            "min_ms": 0.4911,
+            "max_ms": 0.6461,
+            "iters": 12,
+            "warmup": 2,
+            "throughput": 2025.66,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.4059,
+            "p95_ms": 0.4448,
+            "mean_ms": 0.4124,
+            "min_ms": 0.3967,
+            "max_ms": 0.4933,
+            "iters": 15,
+            "warmup": 2,
+            "throughput": 2463.56,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 3.73,
+          "direct_speedup_x": 4.54
+        },
+        "get_3d_payload": {
+          "python": {
+            "p50_ms": 2.5796,
+            "p95_ms": 2.9485,
+            "mean_ms": 2.6237,
+            "min_ms": 2.4048,
+            "max_ms": 2.9954,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 387.66,
+            "throughput_unit": "payloads/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 2.5177,
+            "p95_ms": 2.9272,
+            "mean_ms": 2.6365,
+            "min_ms": 2.4626,
+            "max_ms": 2.9329,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 397.19,
+            "throughput_unit": "payloads/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.674,
+            "p95_ms": 0.8371,
+            "mean_ms": 0.7054,
+            "min_ms": 0.668,
+            "max_ms": 0.9509,
+            "iters": 10,
+            "warmup": 1,
+            "throughput": 1483.77,
+            "throughput_unit": "payloads/s"
+          },
+          "wrapper_speedup_x": 1.02,
+          "direct_speedup_x": 3.83
+        }
+      },
+      "parity_passed": true
+    },
+    "5000": {
+      "n_nodes": 5000,
+      "n_edges": 20000,
+      "operations": {
+        "find_relation_for": {
+          "python": {
+            "p50_ms": 0.006,
+            "p95_ms": 0.0095,
+            "mean_ms": 0.0081,
+            "min_ms": 0.0055,
+            "max_ms": 0.0468,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 166085.36,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 0.5137,
+            "p95_ms": 0.5377,
+            "mean_ms": 0.5186,
+            "min_ms": 0.5042,
+            "max_ms": 0.6196,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 1946.79,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.0015,
+            "p95_ms": 0.0056,
+            "mean_ms": 0.0025,
+            "min_ms": 0.0014,
+            "max_ms": 0.0195,
+            "iters": 30,
+            "warmup": 2,
+            "throughput": 685877.88,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 0.01,
+          "direct_speedup_x": 4.0
+        },
+        "find_neighborhood_3h_50": {
+          "python": {
+            "p50_ms": 0.049,
+            "p95_ms": 0.0612,
+            "mean_ms": 0.0531,
+            "min_ms": 0.047,
+            "max_ms": 0.1079,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 20399.42,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 0.5307,
+            "p95_ms": 0.537,
+            "mean_ms": 0.5348,
+            "min_ms": 0.52,
+            "max_ms": 0.636,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 1884.2,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.0125,
+            "p95_ms": 0.0204,
+            "mean_ms": 0.0147,
+            "min_ms": 0.012,
+            "max_ms": 0.045,
+            "iters": 30,
+            "warmup": 2,
+            "throughput": 79732.07,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 0.09,
+          "direct_speedup_x": 3.92
+        },
+        "find_neighborhood_4h_2000": {
+          "python": {
+            "p50_ms": 1.9687,
+            "p95_ms": 2.1089,
+            "mean_ms": 1.9952,
+            "min_ms": 1.9271,
+            "max_ms": 2.1651,
+            "iters": 12,
+            "warmup": 2,
+            "throughput": 507.94,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 0.9859,
+            "p95_ms": 1.1362,
+            "mean_ms": 1.0129,
+            "min_ms": 0.9685,
+            "max_ms": 1.2015,
+            "iters": 12,
+            "warmup": 2,
+            "throughput": 1014.35,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.5104,
+            "p95_ms": 0.649,
+            "mean_ms": 0.5316,
+            "min_ms": 0.4541,
+            "max_ms": 0.7401,
+            "iters": 15,
+            "warmup": 2,
+            "throughput": 1959.18,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 2.0,
+          "direct_speedup_x": 3.86
+        },
+        "get_3d_payload": {
+          "python": {
+            "p50_ms": 14.9459,
+            "p95_ms": 65.4664,
+            "mean_ms": 25.2681,
+            "min_ms": 14.8765,
+            "max_ms": 87.0256,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 66.91,
+            "throughput_unit": "payloads/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 15.4172,
+            "p95_ms": 69.944,
+            "mean_ms": 26.5531,
+            "min_ms": 14.9216,
+            "max_ms": 92.6886,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 64.86,
+            "throughput_unit": "payloads/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 4.5725,
+            "p95_ms": 4.8116,
+            "mean_ms": 4.6009,
+            "min_ms": 4.4772,
+            "max_ms": 4.8146,
+            "iters": 10,
+            "warmup": 1,
+            "throughput": 218.7,
+            "throughput_unit": "payloads/s"
+          },
+          "wrapper_speedup_x": 0.97,
+          "direct_speedup_x": 3.27
+        }
+      },
+      "parity_passed": true
+    },
+    "10000": {
+      "n_nodes": 10000,
+      "n_edges": 40000,
+      "operations": {
+        "find_relation_for": {
+          "python": {
+            "p50_ms": 0.0059,
+            "p95_ms": 0.0087,
+            "mean_ms": 0.0079,
+            "min_ms": 0.0057,
+            "max_ms": 0.0434,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 170212.31,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 1.0216,
+            "p95_ms": 1.1697,
+            "mean_ms": 1.0424,
+            "min_ms": 0.9997,
+            "max_ms": 1.2021,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 978.89,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.0014,
+            "p95_ms": 0.0041,
+            "mean_ms": 0.0022,
+            "min_ms": 0.0013,
+            "max_ms": 0.0155,
+            "iters": 30,
+            "warmup": 2,
+            "throughput": 727267.19,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 0.01,
+          "direct_speedup_x": 4.21
+        },
+        "find_neighborhood_3h_50": {
+          "python": {
+            "p50_ms": 0.0478,
+            "p95_ms": 0.0606,
+            "mean_ms": 0.0521,
+            "min_ms": 0.0465,
+            "max_ms": 0.101,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 20933.43,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 1.0385,
+            "p95_ms": 1.0653,
+            "mean_ms": 1.0471,
+            "min_ms": 1.0222,
+            "max_ms": 1.2157,
+            "iters": 24,
+            "warmup": 2,
+            "throughput": 962.97,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.012,
+            "p95_ms": 0.0216,
+            "mean_ms": 0.0144,
+            "min_ms": 0.0112,
+            "max_ms": 0.0492,
+            "iters": 30,
+            "warmup": 2,
+            "throughput": 83479.69,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 0.05,
+          "direct_speedup_x": 3.98
+        },
+        "find_neighborhood_4h_2000": {
+          "python": {
+            "p50_ms": 2.1229,
+            "p95_ms": 2.2884,
+            "mean_ms": 2.1312,
+            "min_ms": 2.0122,
+            "max_ms": 2.3457,
+            "iters": 12,
+            "warmup": 2,
+            "throughput": 471.05,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 1.5442,
+            "p95_ms": 1.7291,
+            "mean_ms": 1.5707,
+            "min_ms": 1.4918,
+            "max_ms": 1.8128,
+            "iters": 12,
+            "warmup": 2,
+            "throughput": 647.58,
+            "throughput_unit": "ops/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 0.4705,
+            "p95_ms": 0.5914,
+            "mean_ms": 0.503,
+            "min_ms": 0.464,
+            "max_ms": 0.6626,
+            "iters": 15,
+            "warmup": 2,
+            "throughput": 2125.21,
+            "throughput_unit": "ops/s"
+          },
+          "wrapper_speedup_x": 1.37,
+          "direct_speedup_x": 4.51
+        },
+        "get_3d_payload": {
+          "python": {
+            "p50_ms": 33.5289,
+            "p95_ms": 129.7248,
+            "mean_ms": 60.9081,
+            "min_ms": 32.5349,
+            "max_ms": 130.1158,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 29.83,
+            "throughput_unit": "payloads/s"
+          },
+          "turbo_wrapper": {
+            "p50_ms": 33.705,
+            "p95_ms": 130.1597,
+            "mean_ms": 60.6996,
+            "min_ms": 32.5463,
+            "max_ms": 131.1806,
+            "iters": 7,
+            "warmup": 1,
+            "throughput": 29.67,
+            "throughput_unit": "payloads/s"
+          },
+          "turbo_direct": {
+            "p50_ms": 10.3398,
+            "p95_ms": 10.907,
+            "mean_ms": 10.2972,
+            "min_ms": 9.8586,
+            "max_ms": 11.3199,
+            "iters": 10,
+            "warmup": 1,
+            "throughput": 96.71,
+            "throughput_unit": "payloads/s"
+          },
+          "wrapper_speedup_x": 0.99,
+          "direct_speedup_x": 3.24
+        }
+      },
+      "parity_passed": true
+    }
+  },
+  "domain_5_e2e_scenarios": {
+    "sre_triage": {
+      "label": "SRE Incident Triage",
+      "corpus_chunks": 627,
+      "graph_nodes": 1506,
+      "graph_edges": 6005,
+      "full_turn_chunk_upsert_retrieve": {
+        "python": {
+          "p50_ms": 14.9632,
+          "p95_ms": 15.0216,
+          "mean_ms": 14.935,
+          "min_ms": 14.8044,
+          "max_ms": 15.0241,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 66.83,
+          "throughput_unit": "scenarios/s"
+        },
+        "turbo": {
+          "p50_ms": 2.9711,
+          "p95_ms": 3.2114,
+          "mean_ms": 3.0017,
+          "min_ms": 2.8927,
+          "max_ms": 3.3281,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 336.57,
+          "throughput_unit": "scenarios/s"
+        },
+        "speedup_x": 5.04
+      },
+      "warm_retrieve_context": {
+        "python": {
+          "p50_ms": 10.1449,
+          "p95_ms": 10.2927,
+          "mean_ms": 10.1536,
+          "min_ms": 10.0033,
+          "max_ms": 10.3201,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 98.57,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 1.4285,
+          "p95_ms": 1.5925,
+          "mean_ms": 1.4613,
+          "min_ms": 1.4164,
+          "max_ms": 1.7892,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 700.01,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 7.1
+      },
+      "parity_passed": true
+    },
+    "legal_clause_audit": {
+      "label": "Legal Clause Audit",
+      "corpus_chunks": 627,
+      "graph_nodes": 1506,
+      "graph_edges": 6005,
+      "full_turn_chunk_upsert_retrieve": {
+        "python": {
+          "p50_ms": 13.8854,
+          "p95_ms": 14.1004,
+          "mean_ms": 13.9283,
+          "min_ms": 13.8132,
+          "max_ms": 14.1253,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 72.02,
+          "throughput_unit": "scenarios/s"
+        },
+        "turbo": {
+          "p50_ms": 2.7969,
+          "p95_ms": 2.9737,
+          "mean_ms": 2.8203,
+          "min_ms": 2.7512,
+          "max_ms": 3.0647,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 357.54,
+          "throughput_unit": "scenarios/s"
+        },
+        "speedup_x": 4.96
+      },
+      "warm_retrieve_context": {
+        "python": {
+          "p50_ms": 9.5052,
+          "p95_ms": 9.6565,
+          "mean_ms": 9.5181,
+          "min_ms": 9.3692,
+          "max_ms": 9.6725,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 105.21,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 1.3411,
+          "p95_ms": 1.6543,
+          "mean_ms": 1.392,
+          "min_ms": 1.3234,
+          "max_ms": 1.6575,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 745.64,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 7.09
+      },
+      "parity_passed": true
+    },
+    "ecommerce_catalog_search": {
+      "label": "E-Commerce Catalog Search",
+      "corpus_chunks": 627,
+      "graph_nodes": 1506,
+      "graph_edges": 6005,
+      "full_turn_chunk_upsert_retrieve": {
+        "python": {
+          "p50_ms": 14.9029,
+          "p95_ms": 15.0584,
+          "mean_ms": 14.9117,
+          "min_ms": 14.7806,
+          "max_ms": 15.0734,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 67.1,
+          "throughput_unit": "scenarios/s"
+        },
+        "turbo": {
+          "p50_ms": 2.9061,
+          "p95_ms": 3.1029,
+          "mean_ms": 2.9279,
+          "min_ms": 2.8515,
+          "max_ms": 3.2536,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 344.1,
+          "throughput_unit": "scenarios/s"
+        },
+        "speedup_x": 5.13
+      },
+      "warm_retrieve_context": {
+        "python": {
+          "p50_ms": 9.8455,
+          "p95_ms": 10.1993,
+          "mean_ms": 9.887,
+          "min_ms": 9.6409,
+          "max_ms": 10.315,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 101.57,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 1.4158,
+          "p95_ms": 1.5547,
+          "mean_ms": 1.4386,
+          "min_ms": 1.3838,
+          "max_ms": 1.7583,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 706.3,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 6.95
+      },
+      "parity_passed": true
+    },
+    "clinical_paper_qa": {
+      "label": "Clinical Paper QA",
+      "corpus_chunks": 627,
+      "graph_nodes": 1506,
+      "graph_edges": 6005,
+      "full_turn_chunk_upsert_retrieve": {
+        "python": {
+          "p50_ms": 14.9452,
+          "p95_ms": 15.0256,
+          "mean_ms": 14.8984,
+          "min_ms": 14.7102,
+          "max_ms": 15.0303,
+          "iters": 6,
+          "warmup": 1,
+          "throughput": 66.91,
+          "throughput_unit": "scenarios/s"
+        },
+        "turbo": {
+          "p50_ms": 3.1436,
+          "p95_ms": 3.5257,
+          "mean_ms": 3.2086,
+          "min_ms": 3.0648,
+          "max_ms": 3.5311,
+          "iters": 10,
+          "warmup": 1,
+          "throughput": 318.11,
+          "throughput_unit": "scenarios/s"
+        },
+        "speedup_x": 4.75
+      },
+      "warm_retrieve_context": {
+        "python": {
+          "p50_ms": 9.4724,
+          "p95_ms": 9.7088,
+          "mean_ms": 9.5099,
+          "min_ms": 9.4127,
+          "max_ms": 9.8123,
+          "iters": 10,
+          "warmup": 2,
+          "throughput": 105.57,
+          "throughput_unit": "queries/s"
+        },
+        "turbo": {
+          "p50_ms": 1.5918,
+          "p95_ms": 1.7787,
+          "mean_ms": 1.6322,
+          "min_ms": 1.5707,
+          "max_ms": 1.9142,
+          "iters": 15,
+          "warmup": 2,
+          "throughput": 628.22,
+          "throughput_unit": "queries/s"
+        },
+        "speedup_x": 5.95
+      },
+      "parity_passed": true
+    }
+  }
+}

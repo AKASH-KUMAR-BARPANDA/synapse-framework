@@ -21,9 +21,10 @@
   <a href="#whats-new">What's New in 0.2.7</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#installation">Installation</a> &bull;
-  <a href="#turbo-engine">Rust Turbo Engine</a> &bull;
+  <a href="#turbo-engine">Python vs [turbo]</a> &bull;
+  <a href="#benchmarks">Benchmarks</a> &bull;
   <a href="#examples">Examples</a> &bull;
-  <a href="#inspector-ui">Developer Workbench UI</a> &bull;
+  <a href="#inspector-ui">Workbench UI</a> &bull;
   <a href="#cli">CLI</a> &bull;
   <a href="#api-reference">API Reference</a> &bull;
   <a href="#verification">QA</a>
@@ -33,26 +34,57 @@
 
 ## Overview
 
-**Synapse** is an open-source Python framework for shipping AI applications that combine **multi-step Model Context Protocol (MCP) tool calling**, **Dual-Channel Hybrid RAG (BM25 + dense vector similarity + multi-hop Knowledge Graphs)**, **SQLite conversation memory**, and a built-in **Developer Workbench UI** (`/inspector`).
+**Synapse** is an open-source Python framework for shipping AI applications that combine **multi-step Model Context Protocol (MCP) tool calling**, **Dual-Channel Hybrid RAG (BM25 + dense vector similarity + multi-hop Knowledge Graphs)**, **SQLite WAL conversation memory**, and a built-in **Developer Workbench UI** (`/inspector`).
 
-It gives you one cohesive runtime whether you are serving an interactive FastAPI/SSE backend, wiring external MCP servers into your agent, exposing Python tools to Claude Desktop / Cursor, or running offline local inference with Ollama alongside ChromaDB and NetworkX.
+It gives you one cohesive runtime whether you are serving an interactive FastAPI/SSE backend, wiring external MCP servers into your agent, exposing Python tools to Claude Desktop / Cursor, or running offline local inference with Ollama alongside ChromaDB, Qdrant, PGVector, or NetworkX — with an optional Rust/PyO3 `[turbo]` accelerator delivering up to **194.9x faster** vector search and **39.6x faster** BM25 scoring at **100% output parity**.
 
 ---
 
 <a id="whats-new"></a>
-## What's New in `v0.2.7`
+## What's New & Architecture Changes in `v0.2.7`
 
-- **Lean Pure-Python Base & Optional `synapse-turbo` Rust Accelerator**: Slimmed base install to **8 direct pure-Python dependencies** (**36 total packages**, **~41 MB** `site-packages`, **0 CVEs** in `pip-audit`) with lazy PEP 562 imports — zero forced `chromadb`, `fastembed`, `google*`, or `langchain*` weight. Add `synapse-framework[turbo]` for an optional Rust/PyO3 (`abi3-py310`) SIMD/Rayon engine delivering up to **199x faster** vector search and **16.8x faster** BM25+RRF fusion with identical behavioral parity.
-- **Redesigned Developer Workbench UI (`/inspector`)**: Overhauled into a dark-graphite 3-column IDE workbench with a `Sessions` & `Pipeline` left rail, live streaming Markdown + inline tool cards in the center, an `Execution Trace` right drawer (`Runtime`, `Tool Calls`, `Retrieved Chunks`, `Entities`, `Graph Triples`), `⌘K` composer focus, `X-API-Key` bar, and 4 navigation tabs (`Chat Playground`, `Connectors & Sync`, `Skills & Resources`, `3D Knowledge Graph`).
-- **Built-in Safe Connectors**: Added `FilesystemConnector` (canonical path-jailed, symlink-safe `list_files`, `read_file`, `search_files`) and `WebFetchConnector` (fail-closed DNS, `httpcore` IP-pinning against DNS-rebinding SSRF, `trust_env=False`, and `max_bytes` streaming cap via `fetch_url`).
-- **Hardened `MCPConnector` & `MCPExporter`**: Persistent per-event-loop `AsyncExitStack` sessions across `stdio`, `sse`, and `streamable-http`; sanitized `_SAFE_SUBPROCESS_ENV_KEYS` stdio env allowlist preventing host secret leaks; checks upstream `isError` flags so tool errors are never indexed into RAG; automatic tool-name deduplication across colliding servers; and async offloading (`asyncio.to_thread`) on retrieval tools.
-- **Hybrid BM25 + Dense Vector + Multi-Hop Graph RAG**: Reciprocal Rank Fusion (`RRF`) combining incremental lexical BM25 scores over identifiers with dense vector similarity, paired with `max_hops` breadth-first graph traversal, `MultiDiGraph` / parallel-edge preservation, atomic JSON graph persistence, and incremental SHA-256 `Resource` ingestion for Markdown, JSON, CSV, and PDFs.
-- **Security Hardening & Reliability**: Strict localhost/loopback default CORS (`allow_credentials=False` unless explicit origins provided); `X-API-Key` & `Bearer` auth enforced across all data routes (`/chat`, `/sessions*`, `/connectors*`, `/sync/*`, `/auth/*`, `/graph/*`, `/mcp/export`, `/info`, `/skills`, `/resources`, `/preview/*`); sandboxed CSP + `attachment` headers on `/preview/*.html`; HTTP `413` (`256 KiB`) cap on `/auth/gmail/upload-credentials` + `0o600` OAuth writes; `GraphExporter` `\u003c` JSON escaping, SRI `sha384` CDN integrity tags, and offline 2D canvas fallback; SQLite WAL-mode sessions (`session_memory=False` skips DB creation); and clean `BaseApp.aclose()` shutdown.
+### 1. Lean Pure-Python Core (`138 -> 36` Packages, `562.4 -> 41.0 MB`, `0` Base CVEs)
+
+Base `synapse-framework` has been completely de-bloated to run out of the box on a minimal, zero-CVE pure-Python dependency graph (`fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, `uvicorn`) without forcing `matplotlib`, `langchain`, `langchain-core`, `langchain-community`, `langchain-ollama`, `chromadb`, `fastembed`, or `google-*` SDKs:
+
+| Footprint Metric | Pre-v0.2.7 Base | `v0.2.7` Lean Core | Change |
+| :--- | ---: | ---: | ---: |
+| **Direct Dependencies** | `18` | `8` | **-56%** |
+| **Total Installed Packages** | `138` | `36` | **-74%** |
+| **`site-packages` Disk Usage** | `562.4 MB` | `41.0 MB` | **-93%** |
+| **`pip-audit` Known CVEs** | `111` | `0` | **0 Base CVEs** |
+
+Key architectural changes enabling the slim core:
+- **`synapse/types.py`**: Lightweight pure-Python `Document` dataclass and `Embeddings` ABC (`embed_documents`, `embed_query`, async `aembed_*` via `asyncio.to_thread`) that transparently use `langchain_core` when installed and operate with zero LangChain weight otherwise.
+- **`_PureRecursiveTextSplitter`** (`synapse/rag/chunker.py`): Zero-dependency recursive character splitter matching LangChain separator semantics without requiring `langchain-text-splitters`.
+- **`PurePythonHashEmbeddings`** (`synapse/embeddings/base.py`): Built-in deterministic SHA-256 token + character-trigram feature hashing (`dim=384` default) so `InMemoryDB` and `HybridRAGEngine` run immediately with zero model downloads or ONNX runtimes.
+- **PEP 562 Lazy Imports**: `synapse/__init__.py` (`__getattr__` over `_LAZY_SUBMODULES` and `BaseApp`) and `synapse/export/__init__.py` defer heavy submodules until accessed, alongside lazy optional driver imports in database, graph, embedding, OAuth, PDF, and telemetry adapters.
+- **Optional Rust `[turbo]` Wheel (`815 KB`)**: Native PyO3 (`abi3-py310`) + Rayon accelerator with zero `unsafe` blocks (`synapse-turbo`), selected transparently via `synapse/_accel.py`.
+
+### 2. Security Hardening
+
+- **Default Loopback CORS** (`synapse/app.py`, `synapse/config.py`): Defaults to `DEFAULT_CORS_ORIGINS` (`localhost` / `127.0.0.1`) + `DEFAULT_CORS_ORIGIN_REGEX` with `allow_credentials=False` unless explicit non-wildcard `cors_origins` are configured.
+- **Route-Wide `auth_deps` Enforcement**: `_require_api_key` (constant-time `hmac.compare_digest` over `X-API-Key` or `Authorization: Bearer`) protects every data, sync, auth, export, and preview route (`/chat`, `/sessions*`, `/connectors*`, `/sync/*`, `/auth/*`, `/graph/*`, `/mcp/export`, `/info`, `/skills`, `/resources`, `/preview/*`).
+- **Sandboxed `/preview/{file_path}`**: Path-jailed to `app_ref.data_dir.resolve()`, restricted to an extension allowlist, and serves active content (`.html`, `.htm`, `.svg`, `.js`) with `Content-Security-Policy: sandbox; default-src 'none'`, `X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment`.
+- **SSRF DNS + `httpcore` IP Pinning** (`synapse/connectors/web_fetch.py`): Fail-closed async DNS validation (`_validate_url_async`), private/loopback/link-local/multicast/reserved IP blocking (`_is_blocked_ip`), `_PinnedSSRFNetworkBackend` defeating DNS-rebinding TOCTOU, `trust_env=False`, and `2 MiB` streaming byte limits.
+- **Sanitized `stdio` Subprocess Env Allowlist** (`synapse/connectors/mcp_wrapper.py`): Child MCP processes inherit only `_SAFE_SUBPROCESS_ENV_KEYS` (`PATH`, `HOME`, `VIRTUAL_ENV`, `SSL_CERT_FILE`, etc.) plus explicit connector `env`, preventing accidental leaks of host API keys and cloud secrets.
+- **`0o600` OAuth Secret Writes & Upload Caps** (`synapse/oauth/google.py`, `synapse/app.py`): `_write_secret_file` atomically writes OAuth tokens/credentials via `os.open(..., 0o600)` + `os.replace`, while `/auth/gmail/upload-credentials` enforces a streaming `256 KiB` (`DEFAULT_MAX_UPLOAD_BYTES`) HTTP `413` limit.
+- **XSS-Safe & SRI-Verified `GraphExporter`** (`synapse/storage/graph_exporter.py`): `_safe_json_for_html` escapes `<`, `>`, `&`, `\u2028`, and `\u2029` to `\u003c` etc. inside inline `<script>` blocks, pins CDN Three.js / ForceGraph / SpriteText scripts with `sha384` Subresource Integrity tags, and falls back to an offline 2D canvas renderer when offline.
+
+### 3. Concurrency, Reliability & Built-in Connectors
+
+- **SQLite WAL Persistence**: `BaseApp._init_session_db()` enables `PRAGMA journal_mode=WAL;` and `PRAGMA synchronous=NORMAL;` for concurrent read/write safety, and `session_memory=False` skips creating `sessions.db` altogether.
+- **Non-Blocking Async Offloading**: CPU-heavy and I/O-bound paths (`HybridRAGEngine.retrieve_context`, vector upserts, graph saves, `FilesystemConnector`, `MCPExporter` tool/RAG/graph execution, and Gmail OAuth login with `120s` timeout) run in `asyncio.to_thread` worker threads.
+- **NetworkX `3.2+` Compatibility & Parallel Relations** (`synapse/graph/networkx_store.py`): `_node_link_kwargs` selects `link="links"` on NetworkX `3.2–3.3` and `edges="links"` on `3.4+`; parallel edge relations (`relations` lists and `nx.MultiDiGraph`) are preserved across queries and exports, with atomic `os.fsync` + `os.replace` saves.
+- **MCP `isError` & Session Resilience** (`synapse/connectors/mcp_wrapper.py`): Checks upstream `getattr(result, "isError", False)` on `call_tool` responses so tool failures return structured errors instead of polluting RAG indexes; maintains persistent per-loop `AsyncExitStack` sessions across `stdio`, `sse`, and `streamable-http` with automatic tool-name deduplication.
+- **Built-in Safe Connectors & Redesigned Workbench UI**: Includes `FilesystemConnector` (canonical path-jailed, symlink-safe `list_files`, `read_file`, `search_files`), `WebFetchConnector`, and the dark-graphite 3-column `/inspector` IDE workbench.
 
 ---
 
 <a id="architecture"></a>
 ## Architecture
+
+### Core Runtime & Multi-MCP Pipeline
 
 ```mermaid
 flowchart TB
@@ -63,7 +95,7 @@ flowchart TB
     end
 
     subgraph Core ["Synapse Core (BaseApp / FastAPI)"]
-        Auth["Auth & Session Middleware (X-API-Key + SQLite /sessions)"]
+        Auth["Auth & Session Middleware (X-API-Key + WAL SQLite /sessions)"]
         Loop["Multi-Step Agent Loop (Tool Routing, Dedup, SSE Stream)"]
         Sync["Background Sync & Incremental Resource Indexing"]
         Telemetry["MLflow Experiment & Latency Tracker"]
@@ -72,7 +104,7 @@ flowchart TB
     subgraph RAG ["Dual-Channel Hybrid RAG Engine"]
         Vec["Vector Channel (Dense Cosine + Lexical BM25 RRF)"]
         KG["Knowledge Graph Channel (Multi-Hop BFS + Entity Extraction)"]
-        Emb["Lazy FastEmbed ONNX / Custom Embeddings"]
+        Emb["PurePythonHashEmbeddings / FastEmbed / Custom"]
     end
 
     subgraph Providers ["Pluggable Models"]
@@ -100,12 +132,34 @@ flowchart TB
     Core --> Telemetry
 ```
 
+### Transparent Acceleration Dispatcher (`synapse/_accel.py`)
+
+`synapse/_accel.py` checks `SYNAPSE_TURBO` (`auto`, `0`, or `1`) and validates `TURBO_ABI_VERSION == 1` once per process, transparently routing hot engines to either the pure-Python baseline or the Rust `synapse_turbo` extension with **100% behavioral parity**:
+
+```mermaid
+flowchart LR
+    Callers["Synapse Public APIs"] --> InMem["InMemoryDB"]
+    Callers --> Chunker["DocumentChunker"]
+    Callers --> Hybrid["HybridRAGEngine"]
+    Callers --> Graph["NetworkXGraph"]
+
+    InMem --> Accel
+    Chunker --> Accel
+    Hybrid --> Accel
+    Graph --> Accel
+
+    Accel{"synapse/_accel.py :: get_turbo()<br/>SYNAPSE_TURBO = auto | 0 | 1<br/>ABI Check == 1"}
+
+    Accel -->|"SYNAPSE_TURBO=0 or wheel absent"| PyPath["Pure-Python Engines<br/>(heapq cosine, _PureRecursiveTextSplitter,<br/>Counter BM25 + RRF, NetworkX DiGraph/MultiDiGraph)"]
+    Accel -->|"SYNAPSE_TURBO=1 or auto + wheel present"| RustPath["Rust synapse_turbo (PyO3 + Rayon)<br/>(TurboVectorIndex, TurboChunker,<br/>bm25_scores / rrf_fuse_indices / TurboBM25Index, TurboGraph)"]
+```
+
 ---
 
 <a id="installation"></a>
 ## Installation
 
-Synapse `v0.2.7` ships a slim pure-Python core (`~36` total distributions / `~41 MB` `site-packages`, **0 CVEs** in `pip-audit`) powered by `fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, and `uvicorn` — with zero heavy ML, database, or cloud SDKs installed unless requested:
+Synapse `v0.2.7` ships a slim pure-Python core (`36` total distributions / `41.0 MB` `site-packages`, **0 CVEs** in `pip-audit`) powered by `fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, and `uvicorn` — with zero heavy ML, database, or cloud SDKs installed unless requested:
 
 ```bash
 pip install synapse-framework
@@ -138,34 +192,177 @@ uv add synapse-framework
 ---
 
 <a id="turbo-engine"></a>
-## Rust Turbo Acceleration (`synapse-framework[turbo]`)
+## Pure-Python `synapse-framework` vs Rust `synapse-framework[turbo]`
 
-Install the optional native Rust extension (`synapse-turbo`, built with PyO3 `abi3-py310` and `rayon` without `unsafe` blocks) for high-throughput retrieval, chunking, and graph traversal with **100% behavioral parity** to the pure-Python engine:
+Choosing between the pure-Python core and `[turbo]` requires **zero code changes** in application logic — every wrapper falls back cleanly when `synapse-turbo` is absent or disabled:
 
-```bash
-pip install "synapse-framework[turbo]"
-```
+| Aspect | Pure Python (`synapse-framework`) | Rust Accelerated (`synapse-framework[turbo]`) |
+| :--- | :--- | :--- |
+| **Install Footprint** | `36` pkgs, `41.0 MB`, **0 CVEs** | Adds `synapse-turbo` (`815 KB` `abi3-py310` wheel, zero `unsafe` blocks) |
+| **Build / Platform Constraints** | Pure Python everywhere (no native binaries) | Prebuilt `abi3` wheels (or Rust toolchain for source builds) |
+| **Best Workload Fit** | Small in-memory stores (`<500` items), external DBs (Chroma, Qdrant, PGVector, Neo4j), tight serverless packages | High-QPS `InMemoryDB` cosine search (`1k–25k+`), large `HybridRAGEngine` corpora, batch ingestion (`chunk_batch`), multi-hop `NetworkXGraph` / `TurboGraph` traversal |
+| **Direct Batch / Rust APIs** | Uses pure-Python wrappers transparently | Exposes `TurboVectorIndex`, `TurboChunker.chunk_batch`, `TurboBM25Index`, and `TurboGraph` for zero-sync overhead |
 
-Control acceleration at runtime with the `SYNAPSE_TURBO` environment variable and inspect active status via `synapse doctor`, `/health`, `/info`, or `synapse._accel.accel_status()`:
+### Runtime Control (`SYNAPSE_TURBO`)
+
+Control acceleration via the `SYNAPSE_TURBO` environment variable and inspect active diagnostics via `synapse doctor`, `GET /health`, `GET /info`, or `synapse._accel.accel_status()`:
 
 | `SYNAPSE_TURBO` Value | Behavior |
 | :--- | :--- |
-| `auto` *(default)* | Uses `synapse_turbo` automatically when installed, otherwise falls back cleanly to pure Python |
+| `auto` *(default)* | Uses `synapse_turbo` automatically when installed (`backend: "rust"`), otherwise falls back cleanly to pure Python (`backend: "python"`) |
 | `0` / `false` / `off` | Forces pure-Python execution (`get_turbo()` returns `None`) |
 | `1` / `true` / `require` | Requires `synapse_turbo` (`ImportError` with install hint if missing or ABI-mismatched) |
 
-### Measured Benchmarks (`SYNAPSE_TURBO=0` vs `SYNAPSE_TURBO=1`)
+```python
+from synapse._accel import accel_status, has_turbo
 
-Measured on Apple Silicon (Python 3.13.15, release `synapse-turbo 0.1.0` wheel, median timings):
+print(has_turbo())       # True when Rust extension is active
+print(accel_status())    # {'available': True, 'enabled': True, 'backend': 'rust', 'version': '0.1.0', ...}
+```
 
-| Operation | Pure Python (`SYNAPSE_TURBO=0`) | Rust Turbo (`SYNAPSE_TURBO=1`) | Speedup |
-| :--- | ---: | ---: | ---: |
-| **Vector Cosine Search** (`InMemoryDB`, 10k × 384d, `k=5`) | `123.88 ms` | `0.62 ms` | **199.4x** |
-| **Document Chunking** (500 docs, `280/30`, `DocumentChunker` / `chunk_batch`) | `7.52 ms` | `3.65 ms` *(wrapper)* / `0.56 ms` *(batch)* | **2.1x** / **13.5x** |
-| **BM25 + RRF Fusion** (5,000 chunks, `k=5`, stateless `_rrf_fuse`) | `27.07 ms` | `1.62 ms` | **16.8x** |
-| **Hybrid RAG Cached** (`HybridRAGEngine.retrieve_context`, 5,000 chunks) | `10.95 ms` | `8.14 ms` | **1.35x** |
-| **Graph BFS 3-hop** (`cap=50`, 5k nodes / 20k edges, direct `TurboGraph`) | `0.052 ms` | `0.010 ms` | **5.1x** |
-| **Graph BFS 4-hop** (`cap=2000`, 5k nodes / 20k edges, wrapper / direct) | `1.55 ms` | `0.83 ms` *(wrapper)* / `0.32 ms` *(direct)* | **1.9x** / **4.9x** |
+### Calling Direct Turbo Primitives for Batch Ingestion & Sub-Millisecond Graph Lookups
+
+The transparent Python wrappers (`InMemoryDB`, `DocumentChunker`, `HybridRAGEngine`, `NetworkXGraph`) automatically accelerate hot operations while preserving full Python compatibility (including dict metadata lookups and external mutations to `NetworkXGraph.graph`). For peak throughput on high-frequency hot paths, you can call the underlying Rust objects directly:
+
+```python
+import synapse_turbo
+
+# 1. Batch chunk thousands of documents in parallel across CPU cores (~248k docs/s)
+chunker = synapse_turbo.TurboChunker(chunk_size=280, chunk_overlap=30)
+batch_records = chunker.chunk_batch([
+    (doc_text, "clinical_notes", f"doc_{i}") for i, doc_text in enumerate(corpus)
+])
+
+# 2. Sub-millisecond graph lookups & 3D payload extraction without Python edge-sync checks
+tg = synapse_turbo.TurboGraph()
+tg.add_edges_batch([("api-gateway", "CALLS", "auth-svc"), ("auth-svc", "READS", "redis-0")])
+facts = tg.find_neighborhood("api-gateway", max_hops=4, max_facts=2000)
+```
+
+---
+
+<a id="benchmarks"></a>
+## Multi-Domain Python vs `[turbo]` Benchmarks
+
+All benchmarks run isolated subprocesses (`SYNAPSE_TURBO=0` vs `SYNAPSE_TURBO=1`) via [benchmarks/benchmark_turbo_vs_python.py](benchmarks/benchmark_turbo_vs_python.py), strictly asserting **100% functional parity** across **19/19 suites** (`max_score_diff: 0.0 <= 1e-9`) before writing [benchmarks/results.json](benchmarks/results.json) and rendering both dark-theme overview and scaling charts.
+
+### Multi-Domain Overview & Package Footprint
+
+<p align="center">
+  <img src="assets/turbo_benchmarks_overview.png" width="100%" alt="Synapse v0.2.7 Rust [turbo] vs Pure Python Multi-Domain Benchmarks"/>
+</p>
+
+### Scaling Curves Across All 4 Core Engines
+
+<p align="center">
+  <img src="assets/turbo_scaling_curves.png" width="100%" alt="Synapse v0.2.7 Scaling Curves Across Vector, Hybrid RAG, Chunking, and Knowledge Graph Engines"/>
+</p>
+
+### Test Environment, Parity Verification & Reproducibility
+
+- **Hardware & OS**: `Apple M1` (`8` cores), `8.0 GB` RAM, `macOS 27.3 (arm64)`
+- **Runtime & Packages**: Python `3.13.15`, `synapse-framework 0.2.7`, `synapse_turbo 0.1.0` (`TURBO_ABI_VERSION=1`, features: `vector`, `chunker`, `bm25`, `rrf`, `graph`)
+- **Output Parity (`parity_all_passed: true`)**: **19 / 19** benchmark suites verified identical before timing — `max_score_diff: 0.0 <= 1e-9` across all Domain 1 cosine and Domain 2 BM25 scores, plus exact equality of top-k IDs/ranks, chunk text/indices/SHA-256 IDs, ordered graph facts, 3D node/link payloads, and E2E `formatted_context`.
+- **Reproduce Locally**:
+
+```bash
+# Run full 5-domain benchmark suite (parity checks + JSON + PNG charts)
+python benchmarks/benchmark_turbo_vs_python.py
+
+# Regenerate plots from existing benchmarks/results.json
+python benchmarks/benchmark_turbo_vs_python.py --plot-only
+```
+
+---
+
+### Domain 1 — FinTech Vector Search (`InMemoryDB`, `384d`, `k=10`)
+
+Dense similarity search over `1,000 -> 25,000` 384-dimensional FinTech embeddings (`79.90x–194.89x` search speedup via Rayon SIMD dot-products in `TurboVectorIndex`):
+
+| Operation / Scale | Pure Py `p50` (`p95`) | Pure Py Tput | `[turbo]` `p50` (`p95`) | `[turbo]` Tput | Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `similarity_search` (`1,000`) | `12.36 ms` (`12.66`) | `80.9 q/s` | `0.15 ms` (`0.16`) | `6,463.8 q/s` | **79.9x** |
+| `similarity_search` (`5,000`) | `61.82 ms` (`62.41`) | `16.2 q/s` | `0.34 ms` (`0.42`) | `2,947.7 q/s` | **182.2x** |
+| `similarity_search` (`10,000`) | `124.40 ms` (`124.91`) | `8.0 q/s` | `0.65 ms` (`0.77`) | `1,542.8 q/s` | **191.9x** |
+| `similarity_search` (`25,000`) | `309.72 ms` (`313.51`) | `3.2 q/s` | `1.59 ms` (`2.09`) | `629.2 q/s` | **194.9x** |
+| `add_documents` (`1k` / `5k` / `10k` / `25k`) | `19.22` / `102.50` / `210.76` / `558.78 ms` | `44.7k–52.0k vecs/s` | `18.77` / `103.09` / `215.37` / `558.68 ms` | `44.7k–53.3k vecs/s` | **0.98x–1.02x** |
+| `upsert_batch_1000` (warm `1k` / `5k` / `10k` / `25k`) | `18.58` / `18.45` / `18.64` / `18.85 ms` | `53,060–54,192 vecs/s` | `22.09` / `22.14` / `22.39` / `22.71 ms` | `44,033–45,276 vecs/s` | **0.83x–0.84x** |
+
+> **Engineering Note (`upsert_batch` sync at `0.83x`)**: On warm `upsert_batch_1000` (`5k`, `10k`, and `25k` indices), `[turbo]` measures **0.83x** (`22.14–22.71 ms` vs `18.45–18.85 ms`) because `InMemoryDB` updates both its Python `self._entries` dictionary (for O(1) metadata access) and the mirrored `TurboVectorIndex` slot table during writes. This minor write sync cost pays off heavily on reads (`194.9x` at 25k vectors).
+
+---
+
+### Domain 2 — SRE & Cloud Incident Hybrid RAG (`500 -> 10k` Chunks, `k=10`, `384d`)
+
+Lexical Okapi BM25 over incident error codes (`ERR_REDIS_OOM_8842`, cluster IDs) fused with dense similarity via Reciprocal Rank Fusion (`_bm25_scores`, `_rrf_fuse`, and cached `HybridRAGEngine.retrieve_context` backed by `TurboBM25Index`):
+
+| Chunks | Metric | Pure Py `p50` (`p95`) | `[turbo]` `p50` (`p95`) | `[turbo]` Tput | Speedup |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| `500` | `_bm25_scores` (stateless) | `4.65 ms` (`4.74`) | `0.23 ms` (`0.30`) | `2.13M chunks/s` | **19.83x** |
+| `2,000` | `_bm25_scores` (stateless) | `18.89 ms` (`19.14`) | `0.60 ms` (`0.65`) | `3.33M chunks/s` | **31.48x** |
+| `5,000` | `_bm25_scores` (stateless) | `48.36 ms` (`48.50`) | `1.24 ms` (`1.39`) | `4.04M chunks/s` | **39.08x** |
+| `10,000` | `_bm25_scores` (stateless) | `98.19 ms` (`117.27`) | `2.48 ms` (`2.82`) | `4.03M chunks/s` | **39.55x** |
+| `500` | `_rrf_fuse` (stateless) | `5.03 ms` (`5.13`) | `0.35 ms` (`0.40`) | `2,858.8 q/s` | **14.39x** |
+| `2,000` | `_rrf_fuse` (stateless) | `20.28 ms` (`20.51`) | `1.01 ms` (`1.05`) | `989.3 q/s` | **20.07x** |
+| `5,000` | `_rrf_fuse` (stateless) | `52.35 ms` (`55.04`) | `2.40 ms` (`2.67`) | `416.4 q/s` | **21.80x** |
+| `10,000` | `_rrf_fuse` (stateless) | `106.94 ms` (`148.83`) | `4.92 ms` (`5.44`) | `203.3 q/s` | **21.74x** |
+| `500` | `retrieve_context` (cached) | `7.89 ms` (`8.03`) | `0.75 ms` (`0.86`) | `1,334.9 q/s` | **10.53x** |
+| `2,000` | `retrieve_context` (cached) | `31.76 ms` (`31.92`) | `3.08 ms` (`3.63`) | `324.5 q/s` | **10.31x** |
+| `5,000` | `retrieve_context` (cached) | `80.66 ms` (`81.97`) | `8.40 ms` (`8.58`) | `119.0 q/s` | **9.60x** |
+| `10,000` | `retrieve_context` (cached) | `160.07 ms` (`161.23`) | `17.24 ms` (`17.63`) | `58.0 q/s` | **9.29x** |
+
+> **Technical Analysis**: Stateless BM25 scoring scales up to **39.55x** (`4.03M–4.04M chunks/s` at 5k–10k chunks) and stateless RRF fusion reaches **21.80x**. End-to-end cached `retrieve_context` achieves **9.29x–10.53x** acceleration (`160.07 ms -> 17.24 ms` at 10k chunks) because Python object serialization (`serialized_chunks` dicts and `Document` deduplication) accounts for the remaining fixed floor.
+
+---
+
+### Domain 3 — Clinical & Code Document Chunking (`DocumentChunker(280, 30)`)
+
+Recursive splitting + deterministic SHA-256 `chunk_id` generation across `100`, `500`, and `1,000` mixed Markdown/Unicode/JSON clinical & code documents plus a single `1 MiB` (`1,062,099` bytes / `5,160` chunks) payload:
+
+| Workload | Pure Py `p50` (`p95`) | `[turbo]` Wrapper `p50` (`p95`) | `[turbo]` Batch/Direct `p50` (`p95`) | Direct/Batch Tput | Speedup (`Wrap` / `Batch`) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `100` docs (`700` chunks) | `3.63 ms` (`3.87`) | `1.99 ms` (`2.16`) | `0.47 ms` (`0.61`) | `212,371 docs/s` | **1.83x** / **7.71x** |
+| `500` docs (`3,500` chunks) | `18.72 ms` (`19.11`) | `10.61 ms` (`10.87`) | `2.01 ms` (`2.49`) | `248,334 docs/s` | **1.76x** / **9.30x** |
+| `1,000` docs (`7,000` chunks) | `37.62 ms` (`38.25`) | `21.08 ms` (`21.40`) | `4.21 ms` (`4.49`) | `237,288 docs/s` | **1.78x** / **8.93x** |
+| Single `1 MiB` (`1,062,099 B`, `5,160` chunks) | `27.68 ms` (`28.16`) | `15.79 ms` (`16.04`) | `7.33 ms` (`7.91`) | `138.15 MB/s` | **1.75x** / **3.78x** |
+
+> **Technical Analysis**: Calling `DocumentChunker.chunk_text` in a Python loop improves **1.75x–1.83x** via Rust recursive splitting and `sha256_prefix`, bounded mainly by allocating `Document` objects in Python per chunk. Calling `TurboChunker.chunk_batch` amortizes the FFI boundary and executes across threads with Rayon, hitting **7.71x–9.30x** speedup and up to **248,334 docs/s** (`138.15 MB/s` on single `1 MiB` `chunk_text_records`).
+
+---
+
+### Domain 4 — Microservice Topology Knowledge Graph (`4` Edges/Node)
+
+Graph traversal and 3D WebGL payload construction across `1,000 / 4,000`, `5,000 / 20,000`, and `10,000 / 40,000` nodes/edges:
+
+| Nodes / Edges | Operation | Pure Py `p50` | Wrapper `[turbo]` `p50` | Direct `TurboGraph` `p50` (`p95`) | Direct Tput | Speedup (`Wrap` / `Direct`) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `1k / 4k` | `find_relation_for` | `0.0059 ms` | `0.1018 ms` | `0.0014 ms` (`0.0033`) | `706,220 ops/s` | `0.06x` / **4.21x** |
+| `1k / 4k` | `find_neighborhood(3, 50)` | `0.0476 ms` | `0.1117 ms` | `0.0124 ms` (`0.0186`) | `80,808 ops/s` | `0.43x` / **3.84x** |
+| `1k / 4k` | `find_neighborhood(4, 2000)` | `1.8424 ms` | `0.4937 ms` | `0.4059 ms` (`0.4448`) | `2,464 ops/s` | **3.73x** / **4.54x** |
+| `1k / 4k` | `get_3d_payload` | `2.5796 ms` | `2.5177 ms` | `0.6740 ms` (`0.8371`) | `1,484 payloads/s` | `1.02x` / **3.83x** |
+| `5k / 20k` | `find_relation_for` | `0.0060 ms` | `0.5137 ms` | `0.0015 ms` (`0.0056`) | `685,878 ops/s` | `0.01x` / **4.00x** |
+| `5k / 20k` | `find_neighborhood(3, 50)` | `0.0490 ms` | `0.5307 ms` | `0.0125 ms` (`0.0204`) | `79,732 ops/s` | `0.09x` / **3.92x** |
+| `5k / 20k` | `find_neighborhood(4, 2000)` | `1.9687 ms` | `0.9859 ms` | `0.5104 ms` (`0.6490`) | `1,959 ops/s` | **2.00x** / **3.86x** |
+| `5k / 20k` | `get_3d_payload` | `14.9459 ms` | `15.4172 ms` | `4.5725 ms` (`4.8116`) | `219 payloads/s` | `0.97x` / **3.27x** |
+| `10k / 40k` | `find_relation_for` | `0.0059 ms` | `1.0216 ms` | `0.0014 ms` (`0.0041`) | `727,267 ops/s` | `0.01x` / **4.21x** |
+| `10k / 40k` | `find_neighborhood(3, 50)` | `0.0478 ms` | `1.0385 ms` | `0.0120 ms` (`0.0216`) | `83,480 ops/s` | `0.05x` / **3.98x** |
+| `10k / 40k` | `find_neighborhood(4, 2000)` | `2.1229 ms` | `1.5442 ms` | `0.4705 ms` (`0.5914`) | `2,125 ops/s` | **1.37x** / **4.51x** |
+| `10k / 40k` | `get_3d_payload` | `33.5289 ms` | `33.7050 ms` | `10.3398 ms` (`10.9070`) | `97 payloads/s` | `0.99x` / **3.24x** |
+
+> **Wrapper Sync vs Direct `TurboGraph` Trade-off**: Because callers can mutate `NetworkXGraph.graph` directly outside `add_relation()`, `NetworkXGraph._ensure_turbo_synced()` runs `_sync_indices_if_mutated(check_edges=True)` on every wrapper lookup. On sub-millisecond `find_relation_for` (`~0.006 ms` pure Python) and `3-hop, cap=50` queries, that edge-count consistency check adds `0.10–1.02 ms` (`0.01x–0.43x`), while deeper `find_neighborhood(4, 2000)` traversals still win **1.37x–3.73x** through the wrapper. Using `TurboGraph` directly removes the consistency scan and delivers **3.24x–4.54x** speedups (`0.0014 ms` / up to `727,267 ops/s` on `find_relation_for`).
+
+---
+
+### Domain 5 — Multi-Domain E2E Retrieval Scenarios
+
+Full context assembly pipeline (`DocumentChunker(280, 30)` + `InMemoryDB.upsert` + `HybridRAGEngine.retrieve_context` with `k=10` and `3`-hop BFS over `627` chunks and `1,506` nodes / `6,005` edges):
+
+| Scenario | Full Turn (`chunk+upsert+retrieve`) Py `p50` (`p95`) | Full Turn `[turbo]` `p50` (`p95`) | Full Turn Speedup | Warm `retrieve_context` Py `p50` (`p95`) | Warm `[turbo]` `p50` (`p95`) | Warm Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **SRE Incident Triage** | `14.96 ms` (`15.02`) | `2.97 ms` (`3.21`) | **5.04x** | `10.14 ms` (`10.29`) | `1.43 ms` (`1.59`) | **7.10x** |
+| **Legal Clause Audit** | `13.89 ms` (`14.10`) | `2.80 ms` (`2.97`) | **4.96x** | `9.51 ms` (`9.66`) | `1.34 ms` (`1.65`) | **7.09x** |
+| **E-Commerce Catalog Search** | `14.90 ms` (`15.06`) | `2.91 ms` (`3.10`) | **5.13x** | `9.85 ms` (`10.20`) | `1.42 ms` (`1.55`) | **6.95x** |
+| **Clinical Paper QA** | `14.95 ms` (`15.03`) | `3.14 ms` (`3.53`) | **4.75x** | `9.47 ms` (`9.71`) | `1.59 ms` (`1.78`) | **5.95x** |
 
 ---
 
@@ -523,20 +720,22 @@ synapse export --output claude_desktop_config.json
 
 Synapse's CI and release pipeline enforces pure-Python parity, Rust extension parity, static security analysis, and clean dependency auditing:
 
-- **Security Hardening Highlights**: Loopback-only default CORS (`localhost` / `127.0.0.1`), constant-time `X-API-Key` / `Bearer` checks across every data/export/preview endpoint, sandboxed CSP + `attachment` headers on `/preview/*.html|htm|svg|js`, HTTP `413` (`256 KiB`) upload limit on OAuth credentials, fail-closed SSRF DNS + `httpcore` IP pinning in `WebFetchConnector`, sanitized `stdio` MCP subprocess environment allowlists, and XSS-safe `\u003c` JSON escaping + SRI `sha384` CDN integrity tags in `GraphExporter`.
-- **Clean-Install & CVE Audit**: Verified isolated Python 3.13 bare install (`36` distributions, `~41 MB`, **0 CVEs** in `pip-audit`) runs `BaseApp`, `InMemoryDB`, `DocumentChunker`, `HybridRAGEngine`, `NetworkXGraph`, `FilesystemConnector`, `WebFetchConnector`, and `MCPExporter` without `chromadb`, `fastembed`, `google*`, or `langchain*`.
+- **Clean-Install & CVE Audit**: Verified isolated Python 3.13 bare install (`36` distributions, `41.0 MB`, **0 CVEs** in `pip-audit`) runs `BaseApp`, `InMemoryDB`, `DocumentChunker`, `HybridRAGEngine`, `NetworkXGraph`, `FilesystemConnector`, `WebFetchConnector`, and `MCPExporter` without `chromadb`, `fastembed`, `google*`, or `langchain*`.
 
 ```bash
-# Run full test suite in pure-Python mode (98 passed)
-SYNAPSE_TURBO=0 python -m pytest -v
+# Run full test suite in pure-Python mode
+SYNAPSE_TURBO=0 python -m pytest -q
 
-# Run full test suite with Rust Turbo enabled (98 passed)
-SYNAPSE_TURBO=1 python -m pytest -v
+# Run full test suite with Rust Turbo enabled
+SYNAPSE_TURBO=1 python -m pytest -q
 
-# Linter & formatting check (synapse/, tests/, turbo/python/)
-ruff check synapse/ tests/ turbo/python/
+# Run 5-domain Python vs [turbo] parity + benchmark suite
+python benchmarks/benchmark_turbo_vs_python.py
 
-# Static security scan (0 issues)
+# Linter & formatting check
+ruff check synapse/ tests/ turbo/python/ benchmarks/
+
+# Static security scan
 bandit -q -r synapse
 
 # Dependency vulnerability audit on lean base
