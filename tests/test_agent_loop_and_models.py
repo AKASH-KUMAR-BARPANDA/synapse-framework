@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from synapse import BaseApp
+from synapse.config import DEFAULT_CORS_ORIGIN_REGEX, DEFAULT_CORS_ORIGINS
 from synapse.connectors import makeconnectors
 from synapse.models import BaseModelProvider, GeminiModel, OllamaModel, OpenAIModel
 
@@ -429,9 +430,10 @@ def test_api_key_auth_cors_connector_tools_and_aclose(tmp_path: Path) -> None:
     )
     client = TestClient(app.fastapi_app)
 
-    # Default CORS with wildcard must disable allow_credentials
+    # Default CORS uses strict localhost/127.0.0.1 origins and disables allow_credentials
     cors_mw = [m for m in app.fastapi_app.user_middleware if m.cls is CORSMiddleware][0]
-    assert cors_mw.kwargs["allow_origins"] == ["*"]
+    assert cors_mw.kwargs["allow_origins"] == list(DEFAULT_CORS_ORIGINS)
+    assert cors_mw.kwargs["allow_origin_regex"] == DEFAULT_CORS_ORIGIN_REGEX
     assert cors_mw.kwargs["allow_credentials"] is False
 
     # Explicit CORS origins enables allow_credentials
@@ -446,13 +448,21 @@ def test_api_key_auth_cors_connector_tools_and_aclose(tmp_path: Path) -> None:
     assert cors_explicit.kwargs["allow_origins"] == ["https://app.example.com"]
     assert cors_explicit.kwargs["allow_credentials"] is True
 
-    # /health and /connectors/{name}/tools remain accessible
+    # /health remains public while /connectors/{name}/tools requires API key auth
     assert client.get("/health").status_code == 200
-    tools_res = client.get("/connectors/demo/tools")
+    assert client.get("/connectors/demo/tools").status_code == 401
+    tools_res = client.get(
+        "/connectors/demo/tools", headers={"X-API-Key": "super-secret-key"}
+    )
     assert tools_res.status_code == 200
     assert tools_res.json()["connector"] == "demo"
     assert tools_res.json()["tools"][0]["name"] == "ping"
-    assert client.get("/connectors/missing/tools").status_code == 404
+    assert (
+        client.get(
+            "/connectors/missing/tools", headers={"X-API-Key": "super-secret-key"}
+        ).status_code
+        == 404
+    )
 
     # Protected routes return 401 when key missing or invalid
     assert client.post("/chat", json={"message": "hi"}).status_code == 401

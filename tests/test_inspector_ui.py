@@ -83,12 +83,12 @@ def test_graph_exporter_empty_state_refresh_and_script_escaping(tmp_path: Path) 
     assert "legend-bar" in html_empty
     assert "node-card" in html_empty
 
-    # Verify </script> breakout protection
+    # Verify </script> breakout protection via \u003c / \u003e escaping
     xss_graph = in_memory_graph()
     xss_graph.add_relation("Evil</script><script>alert(1)</script>", "LINKS_TO", "SafeNode")
     html_xss = GraphExporter.render_html(xss_graph)
     assert "</script><script>alert(1)</script>" not in html_xss
-    assert "<\\/script>" in html_xss
+    assert r"\u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e" in html_xss
 
     # Verify export_to_html contract using tmp_path
     out_path = GraphExporter.export_to_html(xss_graph, tmp_path / "graph_preview.html")

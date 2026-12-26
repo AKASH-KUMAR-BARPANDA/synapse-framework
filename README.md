@@ -12,7 +12,7 @@
   <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/v/synapse-framework.svg?color=3B82F6&label=PyPI%20v0.2.7" alt="PyPI version"/></a>
   <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/pyversions/synapse-framework.svg?color=0EA5E9" alt="Python Versions"/></a>
   <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-gray.svg" alt="License: MIT"/></a>
-  <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/actions"><img src="https://img.shields.io/badge/Tests-83%20Passed-10B981.svg" alt="Tests: 83 Passed"/></a>
+  <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/actions"><img src="https://img.shields.io/badge/Tests-98%20Passed-10B981.svg" alt="Tests: 98 Passed"/></a>
   <a href="https://github.com/PyCQA/bandit"><img src="https://img.shields.io/badge/Security-Bandit%20Clean-10B981.svg" alt="Bandit Security"/></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/badge/Linter-Ruff%20Clean-06B6D4.svg" alt="Ruff Clean"/></a>
 </p>
@@ -21,6 +21,7 @@
   <a href="#whats-new">What's New in 0.2.7</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#installation">Installation</a> &bull;
+  <a href="#turbo-engine">Rust Turbo Engine</a> &bull;
   <a href="#examples">Examples</a> &bull;
   <a href="#inspector-ui">Developer Workbench UI</a> &bull;
   <a href="#cli">CLI</a> &bull;
@@ -41,11 +42,12 @@ It gives you one cohesive runtime whether you are serving an interactive FastAPI
 <a id="whats-new"></a>
 ## What's New in `v0.2.7`
 
+- **Lean Pure-Python Base & Optional `synapse-turbo` Rust Accelerator**: Slimmed base install to **8 direct pure-Python dependencies** (**36 total packages**, **~41 MB** `site-packages`, **0 CVEs** in `pip-audit`) with lazy PEP 562 imports — zero forced `chromadb`, `fastembed`, `google*`, or `langchain*` weight. Add `synapse-framework[turbo]` for an optional Rust/PyO3 (`abi3-py310`) SIMD/Rayon engine delivering up to **199x faster** vector search and **16.8x faster** BM25+RRF fusion with identical behavioral parity.
 - **Redesigned Developer Workbench UI (`/inspector`)**: Overhauled into a dark-graphite 3-column IDE workbench with a `Sessions` & `Pipeline` left rail, live streaming Markdown + inline tool cards in the center, an `Execution Trace` right drawer (`Runtime`, `Tool Calls`, `Retrieved Chunks`, `Entities`, `Graph Triples`), `⌘K` composer focus, `X-API-Key` bar, and 4 navigation tabs (`Chat Playground`, `Connectors & Sync`, `Skills & Resources`, `3D Knowledge Graph`).
-- **Built-in Safe Connectors**: Added `FilesystemConnector` (canonical path-jailed `list_files`, `read_file`, `search_files`) and `WebFetchConnector` (SSRF-guarded public HTTP/HTTPS HTML-to-text extraction via `fetch_url`).
-- **Hardened `MCPConnector` & `MCPExporter`**: Persistent per-event-loop `AsyncExitStack` sessions across `stdio`, `sse`, and `streamable-http`; checks upstream `isError` flags so tool errors are never indexed into RAG; automatic tool-name deduplication across colliding servers; and async offloading (`asyncio.to_thread`) on retrieval tools.
-- **Hybrid BM25 + Dense Vector + Multi-Hop Graph RAG**: Reciprocal Rank Fusion (`RRF`) combining lexical BM25 scores over identifiers with dense vector similarity, paired with `max_hops` breadth-first graph traversal and incremental SHA-256 `Resource` ingestion for Markdown, JSON, CSV, and PDFs.
-- **Agent Loop, Persistence & Security**: Multi-step tool deduplication (`max_tool_steps`), SQLite-backed session history (`/sessions`), `X-API-Key` & `Bearer` endpoint protection, CORS configuration, Gemini `x-goog-api-key` header auth, OpenAI/Gemini JSON fallback tool-call parsing, and CLI `--host`/`--port` forwarding for MCP HTTP transports.
+- **Built-in Safe Connectors**: Added `FilesystemConnector` (canonical path-jailed, symlink-safe `list_files`, `read_file`, `search_files`) and `WebFetchConnector` (fail-closed DNS, `httpcore` IP-pinning against DNS-rebinding SSRF, `trust_env=False`, and `max_bytes` streaming cap via `fetch_url`).
+- **Hardened `MCPConnector` & `MCPExporter`**: Persistent per-event-loop `AsyncExitStack` sessions across `stdio`, `sse`, and `streamable-http`; sanitized `_SAFE_SUBPROCESS_ENV_KEYS` stdio env allowlist preventing host secret leaks; checks upstream `isError` flags so tool errors are never indexed into RAG; automatic tool-name deduplication across colliding servers; and async offloading (`asyncio.to_thread`) on retrieval tools.
+- **Hybrid BM25 + Dense Vector + Multi-Hop Graph RAG**: Reciprocal Rank Fusion (`RRF`) combining incremental lexical BM25 scores over identifiers with dense vector similarity, paired with `max_hops` breadth-first graph traversal, `MultiDiGraph` / parallel-edge preservation, atomic JSON graph persistence, and incremental SHA-256 `Resource` ingestion for Markdown, JSON, CSV, and PDFs.
+- **Security Hardening & Reliability**: Strict localhost/loopback default CORS (`allow_credentials=False` unless explicit origins provided); `X-API-Key` & `Bearer` auth enforced across all data routes (`/chat`, `/sessions*`, `/connectors*`, `/sync/*`, `/auth/*`, `/graph/*`, `/mcp/export`, `/info`, `/skills`, `/resources`, `/preview/*`); sandboxed CSP + `attachment` headers on `/preview/*.html`; HTTP `413` (`256 KiB`) cap on `/auth/gmail/upload-credentials` + `0o600` OAuth writes; `GraphExporter` `\u003c` JSON escaping, SRI `sha384` CDN integrity tags, and offline 2D canvas fallback; SQLite WAL-mode sessions (`session_memory=False` skips DB creation); and clean `BaseApp.aclose()` shutdown.
 
 ---
 
@@ -103,6 +105,8 @@ flowchart TB
 <a id="installation"></a>
 ## Installation
 
+Synapse `v0.2.7` ships a slim pure-Python core (`~36` total distributions / `~41 MB` `site-packages`, **0 CVEs** in `pip-audit`) powered by `fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, and `uvicorn` — with zero heavy ML, database, or cloud SDKs installed unless requested:
+
 ```bash
 pip install synapse-framework
 ```
@@ -113,18 +117,55 @@ Or with `uv`:
 uv add synapse-framework
 ```
 
+> Out of the box, the bare base install runs `BaseApp`, `InMemoryDB`, `PurePythonHashEmbeddings`, `_PureRecursiveTextSplitter`, `HybridRAGEngine`, `NetworkXGraph`, `FilesystemConnector`, `WebFetchConnector`, and `MCPExporter` with zero optional extras.
+
 ### Optional Extras
 
+| Extra | Install Command | Adds |
+| :--- | :--- | :--- |
+| `[turbo]` | `pip install "synapse-framework[turbo]"` | Native Rust + PyO3 (`abi3-py310`) vector, chunker, BM25/RRF, and graph accelerator |
+| `[chroma]` | `pip install "synapse-framework[chroma]"` | Persistent `ChromaDB` vector storage (`chromadb`, `langchain-chroma`) |
+| `[fastembed]` | `pip install "synapse-framework[fastembed]"` | Local ONNX embeddings (`fastembed`) |
+| `[google]` | `pip install "synapse-framework[google]"` | `GmailConnector`, `GooglePhotosConnector`, and Google OAuth 2.0 |
+| `[qdrant]` | `pip install "synapse-framework[qdrant]"` | Qdrant vector database client (`qdrant-client`) |
+| `[pgvector]` | `pip install "synapse-framework[pgvector]"` | PostgreSQL + `pgvector` backend (`psycopg2-binary`, `sqlalchemy`) |
+| `[neo4j]` | `pip install "synapse-framework[neo4j]"` | Neo4j graph database driver (`neo4j`) |
+| `[pdf]` | `pip install "synapse-framework[pdf]"` | PDF ingestion in `Resource` (`pypdf`) |
+| `[mlflow]` | `pip install "synapse-framework[mlflow]"` | Experiment tracking & RAG evaluation (`mlflow`) |
+| `[langchain]` | `pip install "synapse-framework[langchain]"` | LangChain interoperability packages |
+| `[all]` | `pip install "synapse-framework[all]"` | All Python integrations (`chroma`, `fastembed`, `google`, `qdrant`, `pgvector`, `neo4j`, `pdf`, `mlflow`, `langchain`) |
+
+---
+
+<a id="turbo-engine"></a>
+## Rust Turbo Acceleration (`synapse-framework[turbo]`)
+
+Install the optional native Rust extension (`synapse-turbo`, built with PyO3 `abi3-py310` and `rayon` without `unsafe` blocks) for high-throughput retrieval, chunking, and graph traversal with **100% behavioral parity** to the pure-Python engine:
+
 ```bash
-# MLflow run tracking & RAG evaluation
-pip install "synapse-framework[mlflow]"
-
-# Qdrant vector database client
-pip install "synapse-framework[qdrant]"
-
-# All optional integrations
-pip install "synapse-framework[all]"
+pip install "synapse-framework[turbo]"
 ```
+
+Control acceleration at runtime with the `SYNAPSE_TURBO` environment variable and inspect active status via `synapse doctor`, `/health`, `/info`, or `synapse._accel.accel_status()`:
+
+| `SYNAPSE_TURBO` Value | Behavior |
+| :--- | :--- |
+| `auto` *(default)* | Uses `synapse_turbo` automatically when installed, otherwise falls back cleanly to pure Python |
+| `0` / `false` / `off` | Forces pure-Python execution (`get_turbo()` returns `None`) |
+| `1` / `true` / `require` | Requires `synapse_turbo` (`ImportError` with install hint if missing or ABI-mismatched) |
+
+### Measured Benchmarks (`SYNAPSE_TURBO=0` vs `SYNAPSE_TURBO=1`)
+
+Measured on Apple Silicon (Python 3.13.15, release `synapse-turbo 0.1.0` wheel, median timings):
+
+| Operation | Pure Python (`SYNAPSE_TURBO=0`) | Rust Turbo (`SYNAPSE_TURBO=1`) | Speedup |
+| :--- | ---: | ---: | ---: |
+| **Vector Cosine Search** (`InMemoryDB`, 10k × 384d, `k=5`) | `123.88 ms` | `0.62 ms` | **199.4x** |
+| **Document Chunking** (500 docs, `280/30`, `DocumentChunker` / `chunk_batch`) | `7.52 ms` | `3.65 ms` *(wrapper)* / `0.56 ms` *(batch)* | **2.1x** / **13.5x** |
+| **BM25 + RRF Fusion** (5,000 chunks, `k=5`, stateless `_rrf_fuse`) | `27.07 ms` | `1.62 ms` | **16.8x** |
+| **Hybrid RAG Cached** (`HybridRAGEngine.retrieve_context`, 5,000 chunks) | `10.95 ms` | `8.14 ms` | **1.35x** |
+| **Graph BFS 3-hop** (`cap=50`, 5k nodes / 20k edges, direct `TurboGraph`) | `0.052 ms` | `0.010 ms` | **5.1x** |
+| **Graph BFS 4-hop** (`cap=2000`, 5k nodes / 20k edges, wrapper / direct) | `1.55 ms` | `0.83 ms` *(wrapper)* / `0.32 ms` *(direct)* | **1.9x** / **4.9x** |
 
 ---
 
@@ -480,15 +521,26 @@ synapse export --output claude_desktop_config.json
 <a id="verification"></a>
 ## Quality Assurance & Security
 
+Synapse's CI and release pipeline enforces pure-Python parity, Rust extension parity, static security analysis, and clean dependency auditing:
+
+- **Security Hardening Highlights**: Loopback-only default CORS (`localhost` / `127.0.0.1`), constant-time `X-API-Key` / `Bearer` checks across every data/export/preview endpoint, sandboxed CSP + `attachment` headers on `/preview/*.html|htm|svg|js`, HTTP `413` (`256 KiB`) upload limit on OAuth credentials, fail-closed SSRF DNS + `httpcore` IP pinning in `WebFetchConnector`, sanitized `stdio` MCP subprocess environment allowlists, and XSS-safe `\u003c` JSON escaping + SRI `sha384` CDN integrity tags in `GraphExporter`.
+- **Clean-Install & CVE Audit**: Verified isolated Python 3.13 bare install (`36` distributions, `~41 MB`, **0 CVEs** in `pip-audit`) runs `BaseApp`, `InMemoryDB`, `DocumentChunker`, `HybridRAGEngine`, `NetworkXGraph`, `FilesystemConnector`, `WebFetchConnector`, and `MCPExporter` without `chromadb`, `fastembed`, `google*`, or `langchain*`.
+
 ```bash
-# Run full offline test suite (83 tests)
-python -m pytest -v
+# Run full test suite in pure-Python mode (98 passed)
+SYNAPSE_TURBO=0 python -m pytest -v
 
-# Linter & formatting check
-ruff check synapse/ tests/
+# Run full test suite with Rust Turbo enabled (98 passed)
+SYNAPSE_TURBO=1 python -m pytest -v
 
-# Static security scan
+# Linter & formatting check (synapse/, tests/, turbo/python/)
+ruff check synapse/ tests/ turbo/python/
+
+# Static security scan (0 issues)
 bandit -q -r synapse
+
+# Dependency vulnerability audit on lean base
+pip-audit --skip-editable
 
 # Build & validate wheel / sdist
 uv build && twine check dist/*

@@ -320,9 +320,12 @@ def test_version_027_and_cross_module_wiring(tmp_path: Path) -> None:
     assert res.index_into(vector_store=vs) >= 1
     assert vs.count() >= 1
 
-    # max_hops=1 limits neighborhood traversal to 1 hop
+    # max_hops=1 limits neighborhood traversal to 1 hop; /info requires API key when configured
     client = TestClient(app.fastapi_app)
-    info = client.get("/info").json()
+    assert client.get("/info").status_code == 401
+    info_res = client.get("/info", headers={"X-API-Key": "secret-123"})
+    assert info_res.status_code == 200
+    info = info_res.json()
     assert info["version"] == "0.2.7"
     assert info["auth_required"] is True
     chat_res = client.post(
