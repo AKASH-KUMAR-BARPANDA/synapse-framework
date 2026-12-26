@@ -35,17 +35,17 @@ SCALING_PLOT_PATH = ASSETS_DIR / "turbo_scaling_curves.png"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# Package footprint verified in isolated Python 3.13 environments (before vs v0.2.7 slimming)
+# Package footprint verified in isolated Python 3.13 environments (Pre-v0.2.7 Legacy Base vs v0.2.8 Lean Core)
 FOOTPRINT_SUMMARY: dict[str, dict[str, Any]] = {
     "bloated_legacy": {
-        "label": "Pre-v0.2.7 Base",
+        "label": "Pre-v0.2.7 Legacy Base",
         "packages": 138,
         "disk_mb": 562.4,
         "direct_deps": 18,
         "base_cves": 111,
     },
     "lean_v027": {
-        "label": "v0.2.7 Lean Core",
+        "label": "v0.2.8 Lean Core",
         "packages": 36,
         "disk_mb": 41.0,
         "direct_deps": 8,
@@ -1566,7 +1566,7 @@ def _generate_plots(results: dict[str, Any]) -> None:
         color="#b0b8c5",
         va="center",
     )
-    ax_fp.text(1.5, 2.98, "v0.2.7 Pure-Python Base", fontsize=9.1, color=emerald, fontweight="bold", va="center")
+    ax_fp.text(1.5, 2.98, f"v{meta['synapse_version']} Pure-Python Base", fontsize=9.1, color=emerald, fontweight="bold", va="center")
     ax_fp.text(
         bar_x0 + lean_w + 1.1,
         2.98,
@@ -1603,7 +1603,7 @@ def _generate_plots(results: dict[str, Any]) -> None:
     fig.text(
         0.035,
         0.958,
-        "Synapse v0.2.7 — Rust [turbo] vs Pure Python Multi-Domain Benchmarks",
+        f"Synapse v{meta['synapse_version']} — Rust [turbo] vs Pure Python Multi-Domain Benchmarks",
         fontsize=15.5,
         fontweight="bold",
         color=text_hi,
@@ -1812,7 +1812,7 @@ def _generate_plots(results: dict[str, Any]) -> None:
     fig2.text(
         0.04,
         0.952,
-        "Synapse v0.2.7 — Scaling Curves Across Vector, Hybrid RAG, Chunking, and Knowledge Graph Engines",
+        f"Synapse v{meta['synapse_version']} — Scaling Curves Across Vector, Hybrid RAG, Chunking, and Knowledge Graph Engines",
         fontsize=15.0,
         fontweight="bold",
         color=text_hi,

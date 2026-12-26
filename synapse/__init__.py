@@ -21,7 +21,9 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__version__ = "0.2.7"
+from synapse.config import APP_VERSION
+
+__version__ = APP_VERSION
 
 _LAZY_SUBMODULES: dict[str, str] = {
     "connectors": "synapse.connectors",

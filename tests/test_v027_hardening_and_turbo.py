@@ -1,4 +1,4 @@
-"""Comprehensive integration tests for Synapse v0.2.7 hardening, core fixes, and Rust Turbo parity."""
+"""Comprehensive integration tests for Synapse v0.2.8 hardening, core fixes, and Rust Turbo parity."""
 
 from __future__ import annotations
 
@@ -331,7 +331,7 @@ def test_hybrid_rag_bm25_rrf_turbo_parity(monkeypatch: pytest.MonkeyPatch) -> No
         pytest.skip("synapse_turbo wheel is not installed")
 
     for txt in (
-        "ERR_409_CONFLICT foo-bar foo__bar @alice a@b.com HTTP/2 v0.2.7",
+        "ERR_409_CONFLICT foo-bar foo__bar @alice a@b.com HTTP/2 v0.2.8",
         "Café résumé 123-456_789 --- ___",
         "",
     ):
@@ -1097,7 +1097,7 @@ def test_turbo_live_benchmark_parity_and_speedup(monkeypatch: pytest.MonkeyPatch
 
     # 2. Chunking (500 docs)
     base_txt = (
-        "Synapse v0.2.7 combines Hybrid BM25 + dense vector similarity search with multi-hop "
+        "Synapse v0.2.8 combines Hybrid BM25 + dense vector similarity search with multi-hop "
         "Knowledge Graph BFS and MCP tool routing. "
     ) * 6
     raw_docs = [f"Document #{i}: {base_txt}" for i in range(500)]

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "synapse-framework"
-version = "0.2.7"
+version = "0.2.8"
 description = "Modular Multi-MCP & Hybrid RAG AI Application Framework"
 readme = "README.md"
 license = "MIT"
@@ -126,4 +126,7 @@ target-version = "py310"
 [tool.ruff.lint]
 select = ["E", "F", "W"]
 ignore = ["E501"]
+
+[tool.uv.sources]
+synapse-turbo = { path = "turbo" }
 

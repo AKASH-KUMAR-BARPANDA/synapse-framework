@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+# Application metadata
+APP_VERSION: str = "0.2.8"
+
 # Base filesystem directories (default to working directory or user-specified)
 DEFAULT_WORKSPACE_DIR: Path = Path(
     os.getenv("SYNAPSE_WORKSPACE_DIR", Path.cwd())

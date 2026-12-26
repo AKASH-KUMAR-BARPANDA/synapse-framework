@@ -29,6 +29,7 @@ except ImportError:
     from langchain_core.documents import Document  # type: ignore[assignment,no-redef]
 
 from synapse.config import (
+    APP_VERSION,
     DEFAULT_CORS_ORIGIN_REGEX,
     DEFAULT_CORS_ORIGINS,
     DEFAULT_DATA_DIR,
@@ -131,7 +132,7 @@ class BaseApp:
         self,
         name: str = "Synapse AI",
         description: str = "Multi-MCP & Hybrid RAG Framework",
-        version: str = "0.2.7",
+        version: str = APP_VERSION,
         model: BaseModelProvider | None = None,
         connectors: list[BaseConnector] | BaseConnector | None = None,
         skills: Skill | Sequence[Skill] | str | Path | None = None,

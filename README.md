@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/v/synapse-framework.svg?color=3B82F6&label=PyPI%20v0.2.7" alt="PyPI version"/></a>
+  <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/v/synapse-framework.svg?color=3B82F6&label=PyPI%20v0.2.8" alt="PyPI version"/></a>
   <a href="https://pypi.org/project/synapse-framework/"><img src="https://img.shields.io/pypi/pyversions/synapse-framework.svg?color=0EA5E9" alt="Python Versions"/></a>
   <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-gray.svg" alt="License: MIT"/></a>
   <a href="https://github.com/AKASH-KUMAR-BARPANDA/synapse-framework/actions"><img src="https://img.shields.io/badge/Tests-98%20Passed-10B981.svg" alt="Tests: 98 Passed"/></a>
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="#whats-new">What's New in 0.2.7</a> &bull;
+  <a href="#whats-new">What's New in 0.2.8</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#installation">Installation</a> &bull;
   <a href="#turbo-engine">Python vs [turbo]</a> &bull;
@@ -41,13 +41,15 @@ It gives you one cohesive runtime whether you are serving an interactive FastAPI
 ---
 
 <a id="whats-new"></a>
-## What's New & Architecture Changes in `v0.2.7`
+## What's New & Architecture Changes in `v0.2.8`
+
+> **Release `v0.2.8`**: Eliminates version drift by single-sourcing `APP_VERSION` (`synapse/config.py`) across `synapse.__version__`, `BaseApp.version`, `pyproject.toml`, and `uv.lock`, building directly on the slim pure-Python core, security hardening, and optional Rust `[turbo]` accelerator overhaul.
 
 ### 1. Lean Pure-Python Core (`138 -> 36` Packages, `562.4 -> 41.0 MB`, `0` Base CVEs)
 
 Base `synapse-framework` has been completely de-bloated to run out of the box on a minimal, zero-CVE pure-Python dependency graph (`fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, `uvicorn`) without forcing `matplotlib`, `langchain`, `langchain-core`, `langchain-community`, `langchain-ollama`, `chromadb`, `fastembed`, or `google-*` SDKs:
 
-| Footprint Metric | Pre-v0.2.7 Base | `v0.2.7` Lean Core | Change |
+| Footprint Metric | Pre-v0.2.7 Legacy Base | `v0.2.8` Lean Core | Change |
 | :--- | ---: | ---: | ---: |
 | **Direct Dependencies** | `18` | `8` | **-56%** |
 | **Total Installed Packages** | `138` | `36` | **-74%** |
@@ -159,7 +161,7 @@ flowchart LR
 <a id="installation"></a>
 ## Installation
 
-Synapse `v0.2.7` ships a slim pure-Python core (`36` total distributions / `41.0 MB` `site-packages`, **0 CVEs** in `pip-audit`) powered by `fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, and `uvicorn` — with zero heavy ML, database, or cloud SDKs installed unless requested:
+Synapse `v0.2.8` ships a slim pure-Python core (`36` total distributions / `41.0 MB` `site-packages`, **0 CVEs** in `pip-audit`) powered by `fastapi`, `httpx`, `mcp`, `networkx`, `pydantic`, `python-multipart`, `pyyaml`, and `uvicorn` — with zero heavy ML, database, or cloud SDKs installed unless requested:
 
 ```bash
 pip install synapse-framework
@@ -249,19 +251,19 @@ All benchmarks run isolated subprocesses (`SYNAPSE_TURBO=0` vs `SYNAPSE_TURBO=1`
 ### Multi-Domain Overview & Package Footprint
 
 <p align="center">
-  <img src="assets/turbo_benchmarks_overview.png" width="100%" alt="Synapse v0.2.7 Rust [turbo] vs Pure Python Multi-Domain Benchmarks"/>
+  <img src="assets/turbo_benchmarks_overview.png" width="100%" alt="Synapse v0.2.8 Rust [turbo] vs Pure Python Multi-Domain Benchmarks"/>
 </p>
 
 ### Scaling Curves Across All 4 Core Engines
 
 <p align="center">
-  <img src="assets/turbo_scaling_curves.png" width="100%" alt="Synapse v0.2.7 Scaling Curves Across Vector, Hybrid RAG, Chunking, and Knowledge Graph Engines"/>
+  <img src="assets/turbo_scaling_curves.png" width="100%" alt="Synapse v0.2.8 Scaling Curves Across Vector, Hybrid RAG, Chunking, and Knowledge Graph Engines"/>
 </p>
 
 ### Test Environment, Parity Verification & Reproducibility
 
 - **Hardware & OS**: `Apple M1` (`8` cores), `8.0 GB` RAM, `macOS 27.3 (arm64)`
-- **Runtime & Packages**: Python `3.13.15`, `synapse-framework 0.2.7`, `synapse_turbo 0.1.0` (`TURBO_ABI_VERSION=1`, features: `vector`, `chunker`, `bm25`, `rrf`, `graph`)
+- **Runtime & Packages**: Python `3.13.15`, `synapse-framework 0.2.8`, `synapse_turbo 0.1.0` (`TURBO_ABI_VERSION=1`, features: `vector`, `chunker`, `bm25`, `rrf`, `graph`)
 - **Output Parity (`parity_all_passed: true`)**: **19 / 19** benchmark suites verified identical before timing — `max_score_diff: 0.0 <= 1e-9` across all Domain 1 cosine and Domain 2 BM25 scores, plus exact equality of top-k IDs/ranks, chunk text/indices/SHA-256 IDs, ordered graph facts, 3D node/link payloads, and E2E `formatted_context`.
 - **Reproduce Locally**:
 
@@ -647,7 +649,7 @@ Synapse serves a zero-build developer workbench out of the box when you run `app
   4. **3D Knowledge Graph** — embedded interactive WebGL graph explorer (`/graph/export`)
 
 <p align="center">
-  <img src="assets/inspector_preview.png" width="100%" alt="Synapse v0.2.7 Developer Workbench Inspector" style="border-radius: 10px; border: 1px solid #22262e; box-shadow: 0 12px 32px rgba(0,0,0,0.45);"/>
+  <img src="assets/inspector_preview.png" width="100%" alt="Synapse v0.2.8 Developer Workbench Inspector" style="border-radius: 10px; border: 1px solid #22262e; box-shadow: 0 12px 32px rgba(0,0,0,0.45);"/>
 </p>
 
 ### 3D WebGL Knowledge Graph (`/graph/export`)

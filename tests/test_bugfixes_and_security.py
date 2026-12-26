@@ -271,13 +271,21 @@ def test_skill_fallback_parser_without_pyyaml() -> None:
         sk_mod.yaml = orig_yaml
 
 
-def test_version_027_and_cross_module_wiring(tmp_path: Path) -> None:
+def test_version_028_and_cross_module_wiring(tmp_path: Path) -> None:
+    import importlib.metadata
+
     import synapse
     from synapse.database import in_memory
     from synapse.graph import networkx
     from synapse.inspector.template import render_inspector_html
 
-    assert synapse.__version__ == "0.2.7"
+    assert synapse.__version__ == "0.2.8"
+    assert (
+        synapse.__version__
+        == BaseApp().version
+        == importlib.metadata.version("synapse-framework")
+        == "0.2.8"
+    )
 
     class _TripleModel(_FakeModel):
         async def extract_triples(self, text: str):
@@ -285,7 +293,7 @@ def test_version_027_and_cross_module_wiring(tmp_path: Path) -> None:
                 {
                     "source": "Synapse",
                     "relation": "HAS_VERSION",
-                    "target": "0.2.7",
+                    "target": "0.2.8",
                     "source_type": "Project",
                     "target_type": "Topic",
                 }
@@ -305,11 +313,11 @@ def test_version_027_and_cross_module_wiring(tmp_path: Path) -> None:
         max_hops=1,
         auto_extract_graph=True,
     )
-    assert app.version == "0.2.7"
+    assert app.version == "0.2.8"
 
     # auto_extract_graph=True extracts triples on add_resource
     res = Resource("release_notes")
-    res.add("Synapse 0.2.7 introduces multi-hop RAG.")
+    res.add("Synapse 0.2.8 introduces multi-hop RAG.")
     app.add_resource(res)
     assert any("HAS_VERSION" in f for f in gs.find_relation_for("Synapse"))
 
@@ -326,7 +334,7 @@ def test_version_027_and_cross_module_wiring(tmp_path: Path) -> None:
     info_res = client.get("/info", headers={"X-API-Key": "secret-123"})
     assert info_res.status_code == 200
     info = info_res.json()
-    assert info["version"] == "0.2.7"
+    assert info["version"] == "0.2.8"
     assert info["auth_required"] is True
     chat_res = client.post(
         "/chat",
@@ -356,7 +364,7 @@ def test_version_027_and_cross_module_wiring(tmp_path: Path) -> None:
 
     # MCPServer inherits version from app
     mcp_srv = app.to_mcp_server()
-    assert mcp_srv.version == "0.2.7"
+    assert mcp_srv.version == "0.2.8"
 
     # Inspector HTML includes API key support
     insp_html = render_inspector_html()

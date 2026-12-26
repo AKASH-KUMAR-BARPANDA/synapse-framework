@@ -1,4 +1,4 @@
-"""Regression tests for multi-module chain bugfixes in v0.2.7."""
+"""Regression tests for multi-module chain bugfixes in v0.2.8."""
 
 from __future__ import annotations
 
