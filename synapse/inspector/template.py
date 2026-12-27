@@ -10,6 +10,7 @@ INSPECTOR_HTML: str = r"""<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Synapse // Developer Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20512%20512%22%3E%3Crect%20x=%228%22%20y=%228%22%20width=%22496%22%20height=%22496%22%20rx=%22108%22%20fill=%22%23191d23%22%20stroke=%22%23313744%22%20stroke-width=%2216%22/%3E%3Cg%20transform=%22translate(100%20100)%20scale(13)%22%20fill=%22none%22%20stroke=%22%23eceef1%22%20stroke-width=%222.1%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22%3E%3Crect%20x=%223%22%20y=%223%22%20width=%227%22%20height=%227%22%20rx=%221%22/%3E%3Crect%20x=%2214%22%20y=%223%22%20width=%227%22%20height=%227%22%20rx=%221%22/%3E%3Crect%20x=%228.5%22%20y=%2214%22%20width=%227%22%20height=%227%22%20rx=%221%22/%3E%3Cpath%20d=%22M6.5%2010v2.5h11V10%22/%3E%3Cpath%20d=%22M12%2012.5V14%22/%3E%3C/g%3E%3C/svg%3E" />
   <style>
     :root {
       --bg-canvas: #0b0c0e;
